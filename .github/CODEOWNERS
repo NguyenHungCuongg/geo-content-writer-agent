@@ -9,8 +9,11 @@
 /agent/db.py                            @NguyenHungCuongg
 /agent/loop.py                          @NguyenHungCuongg
 /agent/trace.py                         @NguyenHungCuongg
+/tests/test_submission_checklist.py     @NguyenHungCuongg
 /evals/miniweb/                         @hoangpham1006
 /evals/run.py                           @hoangpham1006
+/evals/security.py                      @hoangpham1006
+/evals/cases/security/                  @hoangpham1006
 
 # UC-01
 /agent/uc01.py                          @hoangpham1006
@@ -48,9 +51,12 @@
 /evals/uc04.py                          @LeVong123
 /evals/cases/uc04/                      @LeVong123
 /evals/fixtures/uc04/                   @LeVong123
+/evals/data/labeled_claims.yaml         @LeVong123
 
 # UC-09
 /agent/graph.py                         @NguyenHungCuongg
 /agent/uc09.py                          @NguyenHungCuongg
+/agent/memory.py                        @NguyenHungCuongg
+/agent/tools/brand_memory.py            @NguyenHungCuongg
 /evals/uc09.py                          @NguyenHungCuongg
 /evals/cases/uc09/                      @NguyenHungCuongg

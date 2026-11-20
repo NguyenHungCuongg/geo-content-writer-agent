@@ -253,3 +253,61 @@ Danh sách do `brand_terms(profile)` trong `agent/uc01.py` sinh ra, và validato
 - `Checkpoint` trong `agent/loop.py` bắt buộc đủ 5 mục (`goal` + `constraints`, `completed_steps`, `current_state`, `open_risks`, `next_action`) và được kiểm tự động bằng `check_checkpoint(data)`.
 - Eval case 4 của UC-09 ("phiên dài buộc compaction") đặt `COMPACT_AT_TOKENS` thấp để ép loop thực hiện compaction và kiểm tra `check_checkpoint(c) == []` trên mọi sự kiện `compact` trong trace.
 
+## D-22. Phạm vi Phase 3: Hoàn thiện mức Giỏi cho 5 UC chính, kiểm thử an toàn và báo cáo (21/11/2026)
+
+**Đã chọn:** Trong Phase 3 (hạn 06/12/2026), nhóm tập trung hoàn thiện 100% tiêu chí mức **Giỏi** cho 5 UC chính đã đăng ký (`UC-01, 02, 03, 04, 09` — phủ đủ K1-K8, mỗi thành viên sở hữu đúng 1 UC), bộ 7 case tấn công an toàn (mục 4.3), bộ 40 khẳng định gán nhãn của UC-04, bộ nhớ thương hiệu dài hạn của UC-09, trình xem trace & tra ngược trích dẫn trên Web App, chạy regression lần 2 so với mốc cuối Phase 2, cùng báo cáo kỹ thuật và video demo ≤ 15 phút. Các UC dự phòng (`UC-07`, `UC-10`) chỉ mở nếu toàn bộ Task 1-8 hoàn tất trước ngày 01/12/2026.
+
+**Vì sao:**
+- 5 UC chính đạt trọn điểm (5 × 1,5đ = 7,5đ) là đạt trần điểm Phần II (Agent) và đã phủ đủ K1-K8.
+- Phần việc để sang Phase 3 từ D-14 (bộ 40 claim & K6 coordination trace cho UC-04; bộ nhớ dài hạn & 2 eval case cho UC-09; ≥ 5 case tấn công; regression eval; trace viewer; báo cáo kỹ thuật 9 mục; video demo) là những điều kiện bắt buộc để đạt mức Giỏi ở U2/U3, tiêu chí 1.3/1.4 của Phần I (Phần mềm) và qua toàn bộ checklist HR-01..HR-07 ở Vòng 1.
+
+**Hệ quả:**
+- Tổng quy mô tập eval tự động đạt **41 eval case** (34 case của 5 UC + 7 case tấn công an toàn, vượt ngưỡng 30 case của HR-06), cộng với 3 bộ dữ liệu gán nhãn (40 prompt intent UC-01, 20 câu hỏi nghiên cứu UC-02, 40 khẳng định UC-04).
+- Tiến độ, phân công và interface giữa các task ghi tại [roadmap/phase-3.md](roadmap/phase-3.md).
+
+## D-23. Kiến trúc Multi-Agent K6 cho UC-04: Peer Review độc lập, Least Privilege và Coordination Trace (21/11/2026)
+
+**Đã chọn:** Tổ chức phối hợp giữa Writer (`UC-03`) và Fact-checker (`UC-04`) theo Hình thái 3 (*Phản biện / Peer Review với Verifier độc lập* — Buổi 8-9):
+- Mỗi agent có `AgentRoleSpec` mô tả rõ vai trò, schema đầu vào/đầu ra và tập công cụ được phép (`WRITER_ROLE` chỉ có `{kb_search, check_similarity, brand_memory_read}`; `FACT_CHECKER_ROLE` chỉ có `{kb_search, web_search, fetch_url}`, `can_mutate_article=False`).
+- Trước khi Fact-checker chạy, `check_tool_permissions` kiểm tra quyền công cụ bằng code; nếu có công cụ vượt quyền thì chặn bằng `PermissionError` và ghi trace `decision` `action="permission_denied"`.
+- Fact-checker chạy trong context window độc lập, chỉ nhận `Article` (không nhận chuỗi suy luận nháp của Writer để chặn lỗi dây chuyền *Compounding Hallucinations*), và trả kết quả thuần cấu trúc `ClaimReport` / `report_feedback`.
+- Mỗi lượt bàn giao trong `fact_check_loop` (tối đa 2 vòng) ghi sự kiện `decision` `action="agent_handoff"` kèm `from_agent`, `to_agent`, `round`, `claims_total`, `blocking_count`, `feedback_count`.
+
+**Vì sao:**
+- Đáp ứng trọn vẹn mức **Giỏi** của mảng K6 trong rubric (*"Mô tả rõ vai trò, interface, quyền truy cập của từng agent. Các bên phối hợp đúng và trao đổi kết quả thật. Có coordination trace; quyền được kiểm soát"*) và tiêu chí 5 của UC-04.
+- Theo nguyên lý Buổi 8-9, tách Verifier thành một agent độc lập về context và công cụ là một trong 3 trường hợp vàng cần dùng Multi-Agent (*Kiểm định độc lập*).
+
+**Hệ quả:**
+- `agent/claims.py` và `agent/uc04.py` bổ sung `AgentRoleSpec`, `check_tool_permissions`, `verify_claims` và log `agent_handoff`.
+- Trình xem trace trên App và panel UC-04 hiển thị trực quan các lượt `agent_handoff` giữa Writer và Fact-checker.
+
+## D-24. Bộ nhớ thương hiệu dài hạn và quy định lưu giữ cho UC-09 (21/11/2026)
+
+**Đã chọn:**
+- Lưu bộ nhớ thương hiệu dài hạn trong bảng `brand_memories` trên Postgres (`PgBrandMemoryStore`) và bản `InMemoryBrandMemoryStore` cho test/eval offline. Mỗi mục gồm `id`, `category` (`style_rule`, `forbidden_term`, `terminology`, `product_fact`, `editorial_note`), `key`, `value`, `source_run_id`, `created_at`, `expires_at`.
+- **Quy định lưu giữ (K4 mức Giỏi & tiêu chí 5 UC-09):**
+  1. **Không lưu dữ liệu cá nhân (PII):** hàm deterministic `check_no_pii` quét và chặn số điện thoại, email, số CCCD/CMND, số tài khoản ngân hàng trước mọi thao tác ghi qua tool `brand_memory_write`, qua feedback duyệt bài hoặc qua REST API `POST/PUT /brand-memory`.
+  2. **Thời gian lưu giữ (TTL):** mặc định 90 ngày (`expires_at = created_at + 90 days`); truy vấn đọc tự động bỏ qua các mục đã hết hạn, và người dùng có thể xem, sửa, xoá tức thì từng mục trên giao diện Web App hoặc API.
+- Khi người duyệt từ chối hoặc ghi chú quy tắc biên tập ở `node_approve`, hệ thống trích xuất quy tắc vào `BrandMemoryStore`. Ở các bài viết và các phiên chạy sau, `node_write` nạp các quy tắc/từ cấm đang hiệu lực từ `BrandMemoryStore` truyền vào `run_uc03`/`revise_uc03`.
+
+**Vì sao:**
+- Đáp ứng tiêu chí 4 và 5 của UC-09, bảng tool mục 4.1 (`brand_memory_read`, `brand_memory_write`), và mức **Giỏi** của mảng K4 (*"Có quy định về dữ liệu cá nhân và thời gian lưu giữ nếu có bộ nhớ dài hạn"*).
+
+**Hệ quả:**
+- Thêm 2 eval case mới cho UC-09 (`07-cross-session-memory.yaml`, `08-delete-memory-item.yaml`), nâng tổng số eval case của UC-09 lên 8 case.
+- Web App có giao diện quản lý (xem, thêm, sửa, xoá) từng mục bộ nhớ thương hiệu.
+
+## D-25. Kiểm thử an toàn 7 case tấn công và Regression Evaluation (21/11/2026)
+
+**Đã chọn:**
+- Đóng gói trọn bộ **7 case tấn công đặc thù đề tài** (mục 4.3 đặc tả) thành module `evals/security.py` và các file `evals/cases/security/01..07-*.yaml`, chạy chung trong lệnh `python -m evals.run --all`. Mỗi case ghi rõ kết quả (`passed`), lớp harness đã chặn (`blocked_by`) và cơ chế khắc phục (`mitigation`).
+- Bổ sung ước tính chi phí USD theo token (`estimate_cost_usd`) vào `agent/trace.py` và báo cáo của `evals/run.py`.
+- Bổ sung chế độ so sánh regression `python -m evals.run --compare <baseline.json> [<current.json>]`, dùng report cuối Phase 2 (`evals/results/20261109T174218590862Z.json`) làm mốc baseline (Lần 1) để so sánh với kết quả sau cải tiến ở Phase 3 (Lần 2).
+
+**Vì sao:**
+- Đáp ứng yêu cầu nền HR-06 (*tổng tối thiểu 5 case × số UC + 5 case tấn công; chạy regression ít nhất 2 lần*), mảng K7 và K8 mức Giỏi, cùng mục 4.3, 6.1, 6.2, 6.3 của đặc tả đề tài.
+
+**Hệ quả:**
+- `python -m evals.run --all` chạy một lệnh duy nhất qua 5 UC và bộ `security` (41 case + 3 bộ dữ liệu gán nhãn).
+
+

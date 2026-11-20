@@ -53,6 +53,7 @@ Owner từng UC và người phụ trách các phần chung (HR-07).
 
 - [phase-1.md](roadmap/phase-1.md): 10 task (0-9) của Phase 1, owner, trạng thái, Definition of Done, interface giữa các task.
 - [phase-2.md](roadmap/phase-2.md): 11 task (0-10) của Phase 2, phạm vi từng UC, nguyên tắc sở hữu UC, owner, Definition of Done, interface giữa các task.
+- [phase-3.md](roadmap/phase-3.md): 10 task (0-9) của Phase 3 (hoàn thiện 5 UC chính mức Giỏi, K6 coordination trace, bộ nhớ thương hiệu dài hạn, 7 case tấn công an toàn, regression eval, trình xem trace, báo cáo kỹ thuật và video demo).
 
 ## `ref/`: slide môn học
 
@@ -65,6 +66,7 @@ Owner từng UC và người phụ trách các phần chung (HR-07).
 | 5 | Tool use (chưa có file) | K2 |
 | [6](ref/Buoi%206%20-%20RAG%20Knowledge%20Harness.md) | RAG: ingestion, chunking, metadata, embedding, vector DB, hybrid search, RRF, reranking | K3 |
 | [7](ref/Buoi%207%20-%20Memory,%20context%20engineering,%20prompt%20caching.md) | Memory, state, compaction, structured checkpoint, prompt caching | K4 |
-| 8-11 | Workflow/HITL (K5), eval (K7), multi-agent/MCP (K6), security (K8): chưa có file | K5-K8 |
+| [8, 9](ref/Buoi%208,%209%20-%20Workflow%20MultiAgent.md) | Workflow với LangGraph, HITL (`interrupt`, checkpointer), phân rã tác vụ và 5 hình thái Multi-Agent | K5, K6 |
+| 10-11 | Eval/Verification (K7), MCP & Security/Governance (K8): chưa có file | K7, K8 |
 
 Khi có slide mới, thêm file vào `ref/` theo tên `Buoi N - <chủ đề>.md` và cập nhật bảng trên.
