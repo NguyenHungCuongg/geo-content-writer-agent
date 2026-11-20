@@ -91,9 +91,11 @@ Lý do và hệ quả của từng quyết định ghi trong [docs/decisions.md]
 - **Hybrid search (UC-02):** dense vector pgvector (cosine) + full-text search đơn giản trên Postgres (simple config, chuẩn hoá bỏ dấu) hợp nhất bằng RRF k=60, cache embedding trong embedding_cache (D-19).
 - **Brand kit thứ hai (UC-03):** Mát Hiên (hư cấu, xưng "mình", gọi "bạn") ở `evals/fixtures/brand_kit_b.yaml`, chỉ dùng cho eval và test (D-20).
 - **Bằng chứng từ brand kit (UC-04):** nguồn tier `brand` chỉ đủ cho dữ kiện nội bộ về chính Skyveil (giá bán, thuộc tính sản phẩm, khu vực phục vụ); claim về hiệu quả kỹ thuật ("giảm 15-20°C", "tiết kiệm X% điện") vẫn bắt buộc có ≥ 1 nguồn tier A hoặc ≥ 2 nguồn tier B khác domain (D-08).
+- **Ngưỡng nén context:** `COMPACT_AT_TOKENS=30000` khi chạy live các phiên dài; `Checkpoint` bắt buộc đủ 5 mục và kiểm bằng `check_checkpoint` (D-21).
+- **Phase 3 (D-22 đến D-25):** hoàn thiện mức Giỏi cho 5 UC chính (`UC-01, 02, 03, 04, 09`), ứng dụng Web, báo cáo kỹ thuật (`docs/report.md`) và video demo theo [docs/roadmap/phase-3.md](docs/roadmap/phase-3.md). UC-04 bổ sung bộ 40 claim gán nhãn (`evals/data/labeled_claims.yaml`), kiểm quyền công cụ (`AgentRoleSpec`, `check_tool_permissions`) và coordination trace (`action="agent_handoff"`) (D-23). UC-09 bổ sung bộ nhớ thương hiệu dài hạn (`brand_memories`, `brand_memory_read`, `brand_memory_write`), lọc PII (`check_no_pii`), TTL 90 ngày, CRUD trên app và 2 eval case mới (D-24). Kiểm thử an toàn gồm 7 case tấn công trong `evals/security.py` (`evals/cases/security/`), ước tính chi phí USD theo token và so sánh regression bằng `python -m evals.run --compare` với mốc cuối Phase 2 (D-25).
 
 ## Chưa chốt
 
-Hỏi nhóm (hoặc owner UC, nếu có ghi) thay vì tự quyết các điểm dưới đây. Khi chốt, chuyển lên mục trên và ghi vào `docs/decisions.md`. Đề xuất cho từng điểm nằm ở mục "Quyết định của Phase 2" trong [docs/roadmap/phase-2.md](docs/roadmap/phase-2.md).
+Hỏi nhóm (hoặc owner UC, nếu có ghi) thay vì tự quyết các điểm dưới đây. Khi chốt, chuyển lên mục trên và ghi vào `docs/decisions.md`.
 
-- Model Gemini cụ thể.
+- Model Gemini cụ thể (đọc từ `GEMINI_MODEL` và `GEMINI_EMBED_MODEL` trong `.env`; thực tế phát triển và chạy eval dùng `gemini-2.5-flash` / `gemini-3.5-flash-lite` và `gemini-embedding-001`).

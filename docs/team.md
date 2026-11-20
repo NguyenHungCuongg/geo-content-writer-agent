@@ -29,5 +29,6 @@ Bắt buộc theo HR-07. Mỗi SV sở hữu ít nhất 1 UC và chịu trách n
 | Harness chung (agent loop, tool, trace) | @NguyenHungCuongg |
 | Kho mini-web (trang thật, trang bẫy, đáp án) | @hoangpham1006 |
 | Phần mềm (backend FastAPI, khung frontend React) | @NguyenHungCuongg; route và panel của từng UC do owner UC đó làm |
-| Eval runner | @hoangpham1006 |
-| Báo cáo, video | Chia ở Phase 3 |
+| Eval runner & Bộ kiểm thử an toàn (7 case tấn công mục 4.3, regression) | @hoangpham1006 |
+| Báo cáo kỹ thuật (`docs/report.md`) | Mỗi owner viết mục thiết kế, eval & lỗi của UC mình; @NguyenHungCuongg tổng hợp kiến trúc 12 lớp harness & failure mode; @senkochi tổng hợp phân tích an toàn & danh mục nguồn mini-web; @hoangpham1006 tổng hợp bảng số liệu eval & regression |
+| Video demo (≤ 15 phút) | @NguyenHungCuongg chủ trì dựng kịch bản & ghép video; mỗi thành viên trình bày phần UC mình sở hữu |
