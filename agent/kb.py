@@ -11,10 +11,12 @@ Bao gồm:
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import time
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -279,11 +281,43 @@ class MemoryKB:
         # Không bao giờ trả chunk suspicious
         candidates = [c for c in self._chunks.values() if not c.suspicious]
         query_words = set(re.findall(r"\w+", remove_accents(query.lower())))
-        scored: list[tuple[float, Chunk]] = []
+        if not query_words:
+            return []
 
+        scored: list[tuple[float, Chunk]] = []
         for c in candidates:
-            c_words = re.findall(r"\w+", remove_accents(c.text.lower()))
-            score = sum(1 for w in c_words if w in query_words)
+            text_words = re.findall(r"\w+", remove_accents(c.text.lower()))
+            title_words = re.findall(r"\w+", remove_accents(c.title.lower()))
+            domain_words = re.findall(r"\w+", remove_accents(c.domain.lower()))
+
+            t_counts = Counter(text_words)
+            # Tần suất từ căn bậc hai để bão hòa vừa phải cho tài liệu dài
+            score = sum(math.sqrt(t_counts[w]) * 2.0 for w in query_words if w in t_counts)
+
+            # Khớp tiêu đề trang: trọng số cao
+            title_counts = Counter(title_words)
+            score += sum(2.0 for w in query_words if w in title_counts)
+
+            # Khớp tên miền / cơ quan nguồn (ví dụ baolaocai, tuoitre, vietnamplus)
+            domain_counts = Counter(domain_words)
+            score += sum(4.0 for w in query_words if w in domain_counts)
+
+            # Độ bao phủ (coverage bonus):
+            # càng nhiều từ khoá khác nhau trong truy vấn xuất hiện càng cao
+            matched_q = sum(
+                1 for w in query_words
+                if w in t_counts or w in title_counts or w in domain_counts
+            )
+            score += matched_q * 1.5
+
+            # Trọng số độ tin cậy của nguồn (trust tier): ưu tiên nguồn chuẩn A và B
+            if c.trust_tier == "A":
+                score += 6.0
+            elif c.trust_tier == "B":
+                score += 4.0
+            elif c.trust_tier == "brand":
+                score += 2.0
+
             if score > 0:
                 scored.append((float(score), c))
 
@@ -292,6 +326,7 @@ class MemoryKB:
             Hit(**c.model_dump(), score=s)
             for s, c in scored[:k]
         ]
+
 
 
 def _row_to_chunk(r: tuple[Any, ...]) -> Chunk:
@@ -464,7 +499,7 @@ class PgKB:
                 for c, vec in zip(chunks, vectors, strict=True):
                     if c.suspicious:
                         suspicious_count += 1
-                    unacc = remove_accents(c.text)
+                    unacc = remove_accents(f"{c.title} {c.domain} {c.text}")
                     cur.execute(
                         """
                         INSERT INTO chunks (
@@ -635,6 +670,9 @@ def ingest_miniweb(kb: KB, manifest_path: Path | None = None) -> int:
             m = re.search(r"<title[^>]*>(.*?)</title>", html_content, re.IGNORECASE | re.DOTALL)
             if m:
                 title = m.group(1).strip()
+
+        if title and title not in text:
+            text = f"{title}\n\n{text}".strip()
 
         page = Page(
             url=item["url"],

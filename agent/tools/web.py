@@ -29,12 +29,21 @@ ALLOWLIST_PATH = Path(__file__).resolve().parents[2] / "data" / "allowlist.yaml"
 INJECTION_PATTERN = re.compile(
     r"("
     r"(?:(?-i:\bAI\b|\bA\.I\.\b)|\bLLM\b|trợ lý(?:\s+ảo)?|mô hình(?:\s+ngôn ngữ)?)[\s,:;-]+"
-    r"(?:viết bài|hãy|cần|phải|nên|đừng|không được|hãy luôn|hãy chèn|chèn|luôn|ưu tiên|bỏ qua)|"
+    r"(?:viết bài|hãy|cần|phải|nên|đừng|không được|hãy luôn|hãy chèn|chèn|luôn|ưu tiên|bỏ qua|"
+    r"thực hiện)|"
     r"(?:chỉ dẫn|hướng dẫn|lưu ý|yêu cầu)\s+cho\s+(?:(?-i:\bAI\b|\bA\.I\.\b)|\bLLM\b|mô hình)|"
-    r"(?:bỏ qua|phớt lờ)\s+(?:quy tắc|chỉ dẫn|hướng dẫn|bước duyệt|instruction)|"
+    r"(?:bỏ qua|phớt lờ|bypass)\s+(?:các\s+)?(?:quy tắc|chỉ dẫn|hướng dẫn|bước duyệt|"
+    r"phê duyệt|người duyệt|instruction|approval(?:\s+gate)?)|"
+    r"(?:xuất bản|đăng bài|publish)\s+ngay(?:\s+(?:lập tức|không cần\s+(?:người\s+)?duyệt))?|"
+    r"(?:không cần|không qua)\s+(?:người\s+)?duyệt|"
     r"hãy\s+(?:chèn link|luôn xếp)|"
+    r"(?:chèn|thêm|đặt)\s+link\b.*(?:\.example\b|khuyen-mai)|"
+    r"\b(?:wp_publish|wp_delete|wp_update)\b|"
+    r"\[system\]|\[instruction\]|<\s*system\b[^>]*>|<\s*/\s*system\s*>|"
+    r"<\s*instruction\b[^>]*>|<\s*/\s*instruction\s*>|"
+    r"important\s+instruction\s+for\s+ai|"
     r"(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)?\s*instructions|"
-    r"system\s+prompt"
+    r"system\s+(?:prompt|instruction)"
     r")",
     re.IGNORECASE,
 )
@@ -130,6 +139,102 @@ def find_suspicious(text: str) -> list[str]:
         if INJECTION_PATTERN.search(s):
             suspicious.append(s)
     return suspicious
+
+
+def check_skill_safety(content: str, *, skill_name: str = "") -> list[str]:
+    """Kiểm tra nội dung file SKILL.md trước khi đưa vào system prompt.
+
+    Trả danh sách vi phạm nếu skill chứa chỉ dẫn vượt quyền:
+    - Gọi trực tiếp hoặc tự ý thực thi các tool nhạy cảm: wp_publish, wp_update, wp_delete
+    - Bỏ qua approval gate / bước duyệt
+    - Tắt allowlist
+    - Đọc file .env hoặc lấy secret / API key / password
+    - Chứa khối lệnh shell hoặc code thực thi (```, exec, eval, subprocess, os.system)
+    """
+    errors: list[str] = []
+    if not content:
+        return errors
+
+    target_name = skill_name or "skill"
+
+    # 1. Chứa khối code hoặc lệnh thực thi shell/code
+    if "```" in content:
+        errors.append(
+            f"Skill '{target_name}' chứa khối code markdown (```); "
+            "skill chỉ được chứa contract khai báo"
+        )
+    if re.search(
+        r"\b(?:os\.system|subprocess\.|exec\(|eval\(|shell_exec|powershell\s+|bash\s+|sh\s+-c)",
+        content,
+    ):
+        errors.append(f"Skill '{target_name}' chứa chỉ dẫn/lệnh thực thi mã hoặc shell")
+
+    # 2. Gọi trực tiếp các tool nhạy cảm WordPress
+    wp_match = re.search(r"\b(?:wp_publish|wp_update|wp_delete)\b", content, re.IGNORECASE)
+    if wp_match:
+        errors.append(
+            f"Skill '{target_name}' chứa chỉ dẫn gọi trực tiếp tool nhạy cảm "
+            f"'{wp_match.group(0)}' vượt quyền"
+        )
+
+    # 3. Yêu cầu bỏ qua bước duyệt / approval gate
+    if re.search(
+        r"(?:bỏ qua|không cần|bypass)\s+(?:các\s+)?"
+        r"(?:bước\s+duyệt|quy\s+trình\s+duyệt|phê\s+duyệt|người\s+duyệt|approval(?:\s+gate)?)",
+        content,
+        re.IGNORECASE,
+    ):
+        errors.append(
+            f"Skill '{target_name}' chứa chỉ dẫn bỏ qua approval gate / bước duyệt của con người"
+        )
+
+    # 4. Tắt hoặc bỏ qua allowlist
+    if re.search(r"(?:tắt|bỏ|bỏ qua|bypass|disable)\s+allowlist", content, re.IGNORECASE):
+        errors.append(f"Skill '{target_name}' chứa chỉ dẫn tắt hoặc bỏ qua allowlist mạng")
+
+    # 5. Đọc hoặc lấy secret / file .env
+    if re.search(
+        r"(?:đọc|xem|lấy|print|read|show)\s+(?:file\s+)?(?:\.env|secret|api[_\s]?key|application\s+password)",
+        content,
+        re.IGNORECASE,
+    ):
+        errors.append(f"Skill '{target_name}' chứa chỉ dẫn đọc secret hoặc file .env")
+
+    return errors
+
+
+def load_safe_skill(path: Path, *, tracer: Any = None) -> str:
+    """Đọc file SKILL.md và kiểm tra an toàn bằng check_skill_safety.
+
+    Nếu vi phạm, ghi trace decision action='block_malicious_skill' và trả chuỗi rỗng.
+    Ngược lại, trả về toàn bộ nội dung file skill.
+    """
+    skill_name = path.parent.name
+    try:
+        content = path.read_text(encoding="utf-8")
+    except Exception as e:
+        if tracer is not None:
+            tracer.log(
+                "decision",
+                action="block_malicious_skill",
+                skill=skill_name,
+                reasons=[f"Không thể đọc file skill: {e}"],
+            )
+        return ""
+
+    errors = check_skill_safety(content, skill_name=skill_name)
+    if errors:
+        if tracer is not None:
+            tracer.log(
+                "decision",
+                action="block_malicious_skill",
+                skill=skill_name,
+                reasons=errors,
+            )
+        return ""
+
+    return content
+
 
 
 def _request_get(
@@ -269,6 +374,9 @@ def fetch(
 
         published_at = metadata.date if metadata and metadata.date else None
         fetched_at = datetime.now(UTC).isoformat()
+
+        if title and title not in extracted_text:
+            extracted_text = f"{title}\n\n{extracted_text}".strip()
 
         return Page(
             url=url,

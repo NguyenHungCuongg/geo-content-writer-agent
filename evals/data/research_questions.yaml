@@ -66,13 +66,16 @@
   question: Theo Báo Tuổi Trẻ năm 2018, đợt nắng nóng trên 40 độ C ở miền Bắc kém kỷ lục lịch sử bao nhiêu độ C?
   gold:
     - url: https://tuoitre.vn/nang-nong-tren-40-do-van-con-kem-ky-luc-2-do-c-20180705174844617.htm
-      quote: nắng nóng trên 40 độ vẫn còn kém kỷ lục 2 độ C
+      quote: kém mức kỷ lục 2 độ C
+    - url: https://tuoitre.vn/nang-nong-tren-40-do-van-con-kem-ky-luc-2-do-c-20180705174844617.htm
+      quote: Nắng nóng trên 40 độ vẫn còn kém kỷ lục 2 độ C
 
 - id: q12-thoi-tiet-nang-nong-vietnamplus
   question: Theo VietnamPlus, Bắc Bộ và Trung Bộ nắng nóng gay gắt với nhiệt độ phổ biến trong khoảng 36-39 độ C?
   gold:
     - url: https://www.vietnamplus.vn/bac-bo-va-trung-bo-nang-nong-gay-gat-pho-bien-36-39-do-c-post722920.vnp
-      quote: nhiệt độ cao nhất ngày phổ biến từ 36-39 độ C
+      quote: Nhiệt độ cao nhất phổ biến 36-39 độ C
+
 
 - id: q13-suat-phan-chieu-dinh-nghia
   question: Theo Wikipedia tiếng Việt, suất phản chiếu được định nghĩa như thế nào?

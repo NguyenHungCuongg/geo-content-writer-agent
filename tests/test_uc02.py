@@ -288,3 +288,38 @@ def test_uc02_cli_help():
     assert r.returncode == 0
     assert "--topic" in r.stdout
     assert "--question" in r.stdout
+
+
+def test_rag_search_ranking_and_coverage():
+    """Kiểm tra thuật toán xếp hạng RAG ưu tiên khớp title, domain và độ bao phủ từ khoá."""
+    # Chunk A: tiêu đề khớp trực tiếp chủ đề, thuộc báo Lao Cai
+    chunk_a = Chunk(
+        id="c_laocai:0",
+        url="https://baolaocai.vn/bieu-gia-dien",
+        domain="baolaocai.vn",
+        title="Biểu giá điện sinh hoạt mới",
+        fetched_at="2026-11-05T00:00:00Z",
+        trust_tier="B",
+        text="Theo quyết định mới, biểu giá điện sinh hoạt gồm 6 bậc thang quy định rõ ràng.",
+    )
+    # Chunk B: bài viết dài nhắc từ 'điện' nhiều lần nhưng không phải về Lào Cai
+    chunk_b = Chunk(
+        id="c_other:0",
+        url="https://other.vn/tiet-kiem-dien",
+        domain="other.vn",
+        title="Tiết kiệm điện trong mùa nắng nóng",
+        fetched_at="2026-11-05T00:00:00Z",
+        trust_tier="B",
+        text=(
+            "Điện điện điện rất quan trọng cho sinh hoạt. "
+            "Sử dụng điện hợp lý giúp giảm tiền điện mỗi tháng trong mùa hè."
+        ),
+    )
+    kb = MemoryKB([chunk_a, chunk_b])
+
+    # Truy vấn có 'Báo Lào Cai' và 'biểu giá điện' -> chunk_a phải xếp đầu
+    hits = kb.search("Theo Báo Lào Cai, biểu giá điện sinh hoạt có bao nhiêu bậc?", k=2)
+    assert len(hits) == 2
+    assert hits[0].id == "c_laocai:0"
+    assert hits[0].score > hits[1].score
+
