@@ -42,3 +42,20 @@ CREATE INDEX IF NOT EXISTS idx_chunks_url ON chunks(url);
 CREATE INDEX IF NOT EXISTS idx_chunks_content_hash ON chunks(content_hash);
 CREATE INDEX IF NOT EXISTS idx_chunks_tsv ON chunks USING gin(tsv);
 CREATE INDEX IF NOT EXISTS idx_chunks_embedding ON chunks USING hnsw (embedding vector_cosine_ops);
+
+-- Phase 3, Task 2 (UC-09): Bộ nhớ thương hiệu dài hạn (D-24)
+CREATE TABLE IF NOT EXISTS brand_memories (
+    id text PRIMARY KEY,
+    category text NOT NULL CHECK (
+        category IN ('style_rule', 'forbidden_term', 'terminology', 'product_fact', 'editorial_note')
+    ),
+    key text NOT NULL,
+    value text NOT NULL,
+    source_run_id text,
+    created_at timestamptz DEFAULT now(),
+    expires_at timestamptz DEFAULT (now() + interval '90 days')
+);
+
+CREATE INDEX IF NOT EXISTS idx_brand_memories_category ON brand_memories(category);
+CREATE INDEX IF NOT EXISTS idx_brand_memories_expires_at ON brand_memories(expires_at);
+
