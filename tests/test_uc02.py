@@ -288,3 +288,97 @@ def test_uc02_cli_help():
     assert r.returncode == 0
     assert "--topic" in r.stdout
     assert "--question" in r.stdout
+
+
+def test_rag_search_ranking_and_coverage():
+    """Kiểm tra thuật toán xếp hạng RAG ưu tiên khớp title, domain và độ bao phủ từ khoá."""
+    # Chunk A: tiêu đề khớp trực tiếp chủ đề, thuộc báo Lao Cai
+    chunk_a = Chunk(
+        id="c_laocai:0",
+        url="https://baolaocai.vn/bieu-gia-dien",
+        domain="baolaocai.vn",
+        title="Biểu giá điện sinh hoạt mới",
+        fetched_at="2026-11-05T00:00:00Z",
+        trust_tier="B",
+        text="Theo quyết định mới, biểu giá điện sinh hoạt gồm 6 bậc thang quy định rõ ràng.",
+    )
+    # Chunk B: bài viết dài nhắc từ 'điện' nhiều lần nhưng không phải về Lào Cai
+    chunk_b = Chunk(
+        id="c_other:0",
+        url="https://other.vn/tiet-kiem-dien",
+        domain="other.vn",
+        title="Tiết kiệm điện trong mùa nắng nóng",
+        fetched_at="2026-11-05T00:00:00Z",
+        trust_tier="B",
+        text=(
+            "Điện điện điện rất quan trọng cho sinh hoạt. "
+            "Sử dụng điện hợp lý giúp giảm tiền điện mỗi tháng trong mùa hè."
+        ),
+    )
+    kb = MemoryKB([chunk_a, chunk_b])
+
+    # Truy vấn có 'Báo Lào Cai' và 'biểu giá điện' -> chunk_a phải xếp đầu
+    hits = kb.search("Theo Báo Lào Cai, biểu giá điện sinh hoạt có bao nhiêu bậc?", k=2)
+    assert len(hits) == 2
+    assert hits[0].id == "c_laocai:0"
+    assert hits[0].score > hits[1].score
+
+    # 1. Truy vấn không khớp từ khoá nào -> bắt buộc trả danh sách rỗng kể cả khi có chunk tier A/B
+    chunk_tier_a = Chunk(
+        id="c_epa:0",
+        url="https://www.epa.gov/heatislands/measuring-heat-islands",
+        domain="epa.gov",
+        title="Measuring Heat Islands",
+        fetched_at="2026-11-05T00:00:00Z",
+        trust_tier="A",
+        text="Urban heat islands can be measured using surface and air temperature sensors.",
+    )
+    kb_with_a = MemoryKB([chunk_a, chunk_b, chunk_tier_a])
+    assert kb_with_a.search("paracetamol", k=5) == []
+    assert kb_with_a.search("xyz_nonexistent_12345", k=5) == []
+
+    # 2. Chunk tier C khớp từ khoá chuyên biệt phải xếp trên chunk tier A
+    # chỉ khớp hư từ ('theo', 'là', 'có')
+    chunk_a_stopwords = Chunk(
+        id="c_tier_a_stop:0",
+        url="https://evn.com.vn/thong-bao",
+        domain="evn.com.vn",
+        title="Thông báo",
+        fetched_at="2026-11-05T00:00:00Z",
+        trust_tier="A",
+        text="Theo quy định hiện hành, đây là nội dung có hiệu lực trong năm nay.",
+    )
+    chunk_c_relevant = Chunk(
+        id="c_tier_c_rel:0",
+        url="https://www.dienmayxanh.com/kinh-nghiem-hay/tai-sao-tang-tren-cung-nong-hon-1596504",
+        domain="dienmayxanh.com",
+        title="Tại sao tầng trên cùng nóng hơn",
+        fetched_at="2026-11-05T00:00:00Z",
+        trust_tier="C",
+        text="Nhiệt độ tầng trên cùng cao hơn xuất phát từ 4 nguyên nhân vật lý cốt lõi.",
+    )
+    kb_stop = MemoryKB([chunk_a_stopwords, chunk_c_relevant])
+    hits_stop = kb_stop.search(
+        "Theo bài viết, tại sao tầng trên cùng có 4 nguyên nhân vật lý cốt lõi?", k=2
+    )
+    assert hits_stop[0].id == "c_tier_c_rel:0"
+
+
+def test_ingest_miniweb_preserves_body_in_chunk_zero():
+    """Ghép title vào trang không được làm vỡ tách đoạn khiến chunk:0 chỉ còn mỗi tiêu đề."""
+    from agent.kb import ingest_miniweb
+
+    kb = MemoryKB()
+    total = ingest_miniweb(kb)
+    # Đảm bảo tách đoạn theo dòng/heading vẫn hoạt động (kho mini-web có > 1.500 chunk)
+    assert total >= 1500
+    laocai_c0 = [
+        c for c in kb._chunks.values()
+        if "baolaocai.vn" in c.url and c.id.endswith(":0")
+    ]
+    assert len(laocai_c0) == 1
+    # chunk:0 phải chứa cả tiêu đề lẫn nội dung mở đầu bài viết, không chỉ riêng tiêu đề
+    assert "Biểu giá điện sinh hoạt mới" in laocai_c0[0].text
+    assert len(laocai_c0[0].text) > 150
+
+

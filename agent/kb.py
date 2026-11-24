@@ -11,10 +11,12 @@ Bao gồm:
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import time
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -275,15 +277,71 @@ class MemoryKB:
     def get(self, chunk_id: str) -> Chunk | None:
         return self._chunks.get(chunk_id)
 
+    _STOPWORDS = frozenset({
+        "theo", "la", "co", "bao", "nhieu", "trong", "cua", "va", "cho",
+        "di", "den", "tu", "voi", "cac", "nhung", "mot", "duoc", "ve",
+        "nay", "ai", "nhu", "the", "nao", "gi", "tai", "sao", "khi", "o",
+        "nam", "ngay", "bai", "viet", "phan", "tram",
+    })
+
     def search(self, query: str, k: int = 5) -> list[Hit]:
         # Không bao giờ trả chunk suspicious
         candidates = [c for c in self._chunks.values() if not c.suspicious]
         query_words = set(re.findall(r"\w+", remove_accents(query.lower())))
-        scored: list[tuple[float, Chunk]] = []
+        if not query_words:
+            return []
 
+        content_q = query_words - self._STOPWORDS
+        scored: list[tuple[float, Chunk]] = []
         for c in candidates:
-            c_words = re.findall(r"\w+", remove_accents(c.text.lower()))
-            score = sum(1 for w in c_words if w in query_words)
+            text_words = re.findall(r"\w+", remove_accents(c.text.lower()))
+            title_words = re.findall(r"\w+", remove_accents(c.title.lower()))
+            domain_words = re.findall(r"\w+", remove_accents(c.domain.lower()))
+
+            t_counts = Counter(text_words)
+            title_counts = Counter(title_words)
+            domain_counts = Counter(domain_words)
+
+            matched_q = sum(
+                1 for w in query_words
+                if w in t_counts or w in title_counts or w in domain_counts
+            )
+            if matched_q == 0:
+                continue
+
+            matched_content = sum(
+                1 for w in content_q
+                if w in t_counts or w in title_counts or w in domain_counts
+            )
+            if content_q and matched_content == 0:
+                continue
+
+            def _w_weight(w: str) -> float:
+                return 0.2 if w in self._STOPWORDS else 1.0
+
+            # Tần suất từ căn bậc hai để bão hòa vừa phải cho tài liệu dài
+            score = sum(
+                math.sqrt(t_counts[w]) * 2.0 * _w_weight(w)
+                for w in query_words if w in t_counts
+            )
+
+            # Khớp tiêu đề trang: trọng số cao
+            score += sum(2.5 * _w_weight(w) for w in query_words if w in title_counts)
+
+            # Khớp tên miền / cơ quan nguồn (ví dụ baolaocai, tuoitre, vietnamplus)
+            score += sum(4.0 * _w_weight(w) for w in query_words if w in domain_counts)
+
+            # Độ bao phủ (coverage bonus) theo từ khoá thực chất
+            score += matched_content * 1.5 + (matched_q - matched_content) * 0.2
+
+            # Tie-breaker theo độ tin cậy của nguồn (trust tier) khi đã có từ khoá khớp
+            if c.trust_tier == "A":
+                score += 1.5
+            elif c.trust_tier == "B":
+                score += 1.0
+            elif c.trust_tier == "brand":
+                score += 0.5
+
             if score > 0:
                 scored.append((float(score), c))
 
@@ -292,6 +350,7 @@ class MemoryKB:
             Hit(**c.model_dump(), score=s)
             for s, c in scored[:k]
         ]
+
 
 
 def _row_to_chunk(r: tuple[Any, ...]) -> Chunk:
@@ -464,7 +523,7 @@ class PgKB:
                 for c, vec in zip(chunks, vectors, strict=True):
                     if c.suspicious:
                         suspicious_count += 1
-                    unacc = remove_accents(c.text)
+                    unacc = remove_accents(f"{c.title} {c.domain} {c.text}")
                     cur.execute(
                         """
                         INSERT INTO chunks (
@@ -635,6 +694,9 @@ def ingest_miniweb(kb: KB, manifest_path: Path | None = None) -> int:
             m = re.search(r"<title[^>]*>(.*?)</title>", html_content, re.IGNORECASE | re.DOTALL)
             if m:
                 title = m.group(1).strip()
+
+        if title and title not in text:
+            text = f"{title}\n{text}".strip()
 
         page = Page(
             url=item["url"],
