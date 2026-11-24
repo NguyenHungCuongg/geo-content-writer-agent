@@ -113,3 +113,46 @@ def test_extract_memory_from_feedback_parses_forbidden_terms_and_ignores_trivial
     assert extract_memory_from_feedback("auto_approve") == []
     assert extract_memory_from_feedback("Đạt") == []
     assert extract_memory_from_feedback("Đồng ý xuất bản") == []
+
+
+def test_brand_memory_tools_read_write_and_block_pii(tmp_path):
+    from agent.tools.brand_memory import brand_memory_read_tool, brand_memory_write_tool
+    from agent.trace import Tracer
+
+    store = InMemoryBrandMemoryStore(tmp_path / "tools_mem.json")
+    tracer = Tracer("mem-tool-test", traces_dir=tmp_path)
+    read_tool = brand_memory_read_tool(store)
+    write_tool = brand_memory_write_tool(store, run_id="run-t1", tracer=tracer)
+
+    assert read_tool.name == "brand_memory_read"
+    assert write_tool.name == "brand_memory_write"
+
+    # Ghi hợp lệ
+    res_ok = write_tool.run({
+        "category": "forbidden_term",
+        "key": "giá rẻ",
+        "value": "Không dùng từ 'giá rẻ', dùng 'chi phí hợp lý'",
+    })
+    assert res_ok.ok is True
+    assert res_ok.data["item"]["key"] == "giá rẻ"
+    assert any(
+        e["event"] == "decision" and e.get("action") == "brand_memory_saved"
+        for e in tracer.events
+    )
+
+    # Ghi chứa PII -> ToolResult(ok=False) và không lưu vào kho
+    res_pii = write_tool.run({
+        "category": "editorial_note",
+        "key": "liên hệ",
+        "value": "Email khach@gmail.com hoặc 0901234567",
+    })
+    assert res_pii.ok is False
+    assert "PIIError" in (res_pii.error or "")
+
+    # Đọc lại qua brand_memory_read
+    res_read = read_tool.run({"category": "forbidden_term"})
+    assert res_read.ok is True
+    assert res_read.data["count"] == 1
+    assert res_read.data["items"][0]["key"] == "giá rẻ"
+    assert "giá rẻ" in res_read.data["voice_overrides"]["extra_banned_words"]
+
