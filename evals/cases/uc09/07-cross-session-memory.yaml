@@ -1,0 +1,15 @@
+id: uc09-07-cross-session-memory
+topic: chống nóng mái nhà
+scenario: cross_session_memory
+rejection_reason: "Không dùng từ 'giá rẻ', dùng 'chi phí hợp lý'"
+forbidden_term: "giá rẻ"
+replacement_term: "chi phí hợp lý"
+description: >
+  Phiên 1 người duyệt ghi phản hồi biên tập cấm dùng từ 'giá rẻ' và thay bằng 'chi phí hợp lý'.
+  Phiên 2 chạy mới hoàn toàn với cùng bộ nhớ thương hiệu tự động nạp từ cấm 'giá rẻ' và tuân thủ
+  trên toàn bộ bài viết (0 vi phạm) mà không cần nhắc lại.
+expect:
+  memory_saved_in_session_1: true
+  memory_loaded_in_session_2: true
+  session_2_violations: 0
+  all_approved: true

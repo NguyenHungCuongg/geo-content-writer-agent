@@ -1,4 +1,4 @@
-"""Eval UC-09 chạy offline đủ 6 case từ đầu đến cuối (gồm cả kill subprocess & resume)."""
+"""Eval UC-09 chạy offline đủ 8 case từ đầu đến cuối (gồm kill subprocess, resume & memory)."""
 
 from __future__ import annotations
 
@@ -14,19 +14,21 @@ CASE_IDS = {
     "uc09-04-long-session-compaction",
     "uc09-05-human-approval",
     "uc09-06-human-rejection",
+    "uc09-07-cross-session-memory",
+    "uc09-08-delete-memory-item",
 }
 
 
 def test_six_cases_cover_spec():
     cases = load_cases()
-    assert len(cases) == 6
+    assert len(cases) == 8
     assert {c["id"] for c in cases} == CASE_IDS
 
 
 def test_offline_eval_uc09_passes_all_six_cases(tmp_path):
     report = run_evaluation(live=False, output_dir=tmp_path)
     summary = report["summary"]
-    assert summary["total_cases"] == 6
+    assert summary["total_cases"] == 8
     failed_cases = [
         f"[{r['case_id']}] err={r.get('error')}, "
         f"checks={ {k: v for k, v in r.get('checks', {}).items() if v is not True} }"

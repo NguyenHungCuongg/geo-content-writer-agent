@@ -420,7 +420,9 @@ class PgBrandMemoryStore:
         expires = now + timedelta(days=ttl_days)
         row = self.conn.execute(
             """
-            INSERT INTO brand_memories (id, category, key, value, source_run_id, created_at, expires_at)
+            INSERT INTO brand_memories (
+                id, category, key, value, source_run_id, created_at, expires_at
+            )
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (id) DO UPDATE SET
                 category = EXCLUDED.category,

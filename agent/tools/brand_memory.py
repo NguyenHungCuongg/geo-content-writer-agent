@@ -1,8 +1,8 @@
 """Công cụ đọc và ghi bộ nhớ thương hiệu dài hạn (Phase 3, Task 2 — UC-09, mục 4.1).
 
 Bao gồm:
-- brand_memory_read_tool (`brand_memory_read`): đọc các quy tắc, từ cấm, ghi chú biên tập đang hiệu lực
-- brand_memory_write_tool (`brand_memory_write`): ghi mục bộ nhớ thương hiệu mới (tự chặn PII, TTL 90 ngày)
+- brand_memory_read_tool (`brand_memory_read`): đọc các quy tắc, từ cấm đang hiệu lực
+- brand_memory_write_tool (`brand_memory_write`): ghi mục bộ nhớ mới (chặn PII, TTL 90 ngày)
 """
 
 from __future__ import annotations

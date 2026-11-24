@@ -190,7 +190,7 @@ def make_memory_store(
     *,
     traces_dir: Path | None = None,
 ) -> BrandMemoryStore:
-    """Tạo PgBrandMemoryStore nếu có connection hoặc DATABASE_URL kết nối được; ngược lại dùng JSON."""
+    """Tạo PgBrandMemoryStore nếu kết nối được Postgres; ngược lại dùng file JSON."""
     if conn is not None:
         return PgBrandMemoryStore(conn)
 
@@ -1012,7 +1012,11 @@ def start_uc09(
     rid = run_id or uuid4().hex
     tracer = Tracer(rid, traces_dir=traces_dir)
     saver = make_checkpointer(conn, run_id=rid, traces_dir=traces_dir)
-    mem = memory_store if memory_store is not None else make_memory_store(conn, traces_dir=traces_dir)
+    mem = (
+        memory_store
+        if memory_store is not None
+        else make_memory_store(conn, traces_dir=traces_dir)
+    )
     graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb, memory_store=mem)
     return start_graph(
         graph,
@@ -1035,7 +1039,11 @@ def resume_uc09(
 ) -> dict[str, Any]:
     tracer = Tracer(run_id, traces_dir=traces_dir)
     saver = make_checkpointer(conn, run_id=run_id, traces_dir=traces_dir)
-    mem = memory_store if memory_store is not None else make_memory_store(conn, traces_dir=traces_dir)
+    mem = (
+        memory_store
+        if memory_store is not None
+        else make_memory_store(conn, traces_dir=traces_dir)
+    )
     graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb, memory_store=mem)
     return resume_graph(graph, run_id, auto_approve=auto_approve)
 
@@ -1053,7 +1061,11 @@ def approve_uc09(
 ) -> dict[str, Any]:
     tracer = Tracer(run_id, traces_dir=traces_dir)
     saver = make_checkpointer(conn, run_id=run_id, traces_dir=traces_dir)
-    mem = memory_store if memory_store is not None else make_memory_store(conn, traces_dir=traces_dir)
+    mem = (
+        memory_store
+        if memory_store is not None
+        else make_memory_store(conn, traces_dir=traces_dir)
+    )
     graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb, memory_store=mem)
     return approve_graph(graph, run_id, decision, item_id=item_id)
 
