@@ -16,16 +16,19 @@ Ràng buộc:
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import pickle
 import re
+import tempfile
 import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, TypedDict
 from uuid import uuid4
 
+import yaml
 from dotenv import load_dotenv
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
@@ -45,6 +48,14 @@ from agent.claims import ClaimReport, blocking_claims
 from agent.kb import BRAND_KIT_PATH, KB, Chunk, MemoryKB, ingest_brand_kit, ingest_miniweb
 from agent.llm import LLM, FakeLLM, GeminiLLM, LLMError, LLMResponse, Message, ToolCall
 from agent.loop import CHECKPOINT_HEADER, AgentStopped, Checkpoint
+from agent.memory import (
+    BrandMemoryStore,
+    InMemoryBrandMemoryStore,
+    PgBrandMemoryStore,
+    PIIError,
+    check_no_pii,
+    extract_memory_from_feedback,
+)
 from agent.schemas import BrandProfile, Prompt, PromptSet
 from agent.tools import Tool
 from agent.tools.similarity import load_miniweb_pages
@@ -174,6 +185,88 @@ def make_checkpointer(
     return FileCheckpointSaver(ckpt_dir / name)
 
 
+def make_memory_store(
+    conn: Any = None,
+    *,
+    traces_dir: Path | None = None,
+) -> BrandMemoryStore:
+    """Tạo PgBrandMemoryStore nếu có connection hoặc DATABASE_URL kết nối được; ngược lại dùng JSON."""
+    if conn is not None:
+        return PgBrandMemoryStore(conn)
+
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        load_dotenv()
+    db_url = os.getenv("DATABASE_URL", "").strip()
+    if (
+        db_url
+        and db_url not in _UNREACHABLE_DB_URLS
+        and not os.getenv("UC09_FORCE_FILE_CHECKPOINTER")
+    ):
+        try:
+            from agent.db import connect, migrate
+
+            pg_conn = connect({"DATABASE_URL": db_url})
+            migrate(pg_conn)
+            return PgBrandMemoryStore(pg_conn)
+        except Exception:
+            _UNREACHABLE_DB_URLS.add(db_url)
+
+    mem_dir = traces_dir or TRACES_DIR
+    return InMemoryBrandMemoryStore(mem_dir / "brand_memory.json")
+
+
+def _call_uc03_with_overrides(
+    fn: Any,
+    *args: Any,
+    extra_banned_words: list[str],
+    extra_rules: list[str],
+    **kwargs: Any,
+) -> Article:
+    """Truyền extra_banned_words và extra_rules vào run_uc03 / revise_uc03.
+
+    Tương thích cả khi chữ ký hàm đã có extra_banned_words (Task 3) lẫn khi chưa có
+    (qua bản sao tạm brand_kit_path đã trộn banned_words và rules).
+    """
+    params = inspect.signature(fn).parameters
+    if "extra_banned_words" in params:
+        kwargs["extra_banned_words"] = extra_banned_words
+    if "extra_rules" in params:
+        kwargs["extra_rules"] = extra_rules
+
+    if not (extra_banned_words or extra_rules):
+        return fn(*args, **kwargs)
+
+    base_kit_path = Path(kwargs.get("brand_kit_path", BRAND_KIT_PATH))
+    kit = yaml.safe_load(base_kit_path.read_text(encoding="utf-8"))
+    voice = dict(kit.get("brand_voice") or {})
+    banned = list(voice.get("banned_words") or [])
+    seen_b = {w.strip().casefold() for w in banned}
+    for w in extra_banned_words:
+        if w.strip() and w.strip().casefold() not in seen_b:
+            seen_b.add(w.strip().casefold())
+            banned.append(w.strip())
+    voice["banned_words"] = banned
+
+    rules_list = list(voice.get("rules") or [])
+    seen_r = {r.strip().casefold() for r in rules_list}
+    for r in extra_rules:
+        if r.strip() and r.strip().casefold() not in seen_r:
+            seen_r.add(r.strip().casefold())
+            rules_list.append(r.strip())
+    voice["rules"] = rules_list
+    kit["brand_voice"] = voice
+
+    with tempfile.TemporaryDirectory(prefix="uc09_kit_") as tmp:
+        tmp_kit_path = Path(tmp) / "brand_kit_merged.yaml"
+        tmp_kit_path.write_text(
+            yaml.safe_dump(kit, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        kwargs["brand_kit_path"] = tmp_kit_path
+        return fn(*args, **kwargs)
+
+
+
 # ---------------------------------------------------------------------------
 # Helpers nội bộ cho các node của Graph
 # ---------------------------------------------------------------------------
@@ -253,6 +346,7 @@ def build_graph(
     tracer: Tracer,
     llm: LLM | None = None,
     kb: KB | None = None,
+    memory_store: BrandMemoryStore | None = None,
 ):
     """Dựng StateGraph của UC-09 với 6 node:
     prompt_set -> plan -> research -> write -> fact_check -> approve.
@@ -261,6 +355,60 @@ def build_graph(
 
     def get_llm() -> LLM:
         return llm if llm is not None else GeminiLLM()
+
+    def _record_feedback_memory(
+        item_id: str,
+        decision: ApprovalDecision,
+        run_id: str,
+    ) -> None:
+        if (
+            memory_store is None
+            or not decision.save_to_memory
+            or decision.reviewer == "auto"
+            or not decision.reason.strip()
+        ):
+            return
+        pii_violations = check_no_pii(decision.reason)
+        if pii_violations:
+            tracer.log(
+                "decision",
+                action="brand_memory_rejected_pii",
+                item_id=item_id,
+                error="; ".join(pii_violations),
+            )
+            return
+
+        entries = extract_memory_from_feedback(decision.reason)
+        if not entries:
+            return
+        saved = []
+        for cat, key, val in entries:
+            try:
+                mem_item = memory_store.put(
+                    cat,
+                    key,
+                    val,
+                    source_run_id=run_id,
+                )
+                saved.append(mem_item)
+            except PIIError as e:
+                tracer.log(
+                    "decision",
+                    action="brand_memory_rejected_pii",
+                    item_id=item_id,
+                    category=cat,
+                    key=key,
+                    error=str(e),
+                )
+        if saved:
+            tracer.log(
+                "decision",
+                action="brand_memory_saved",
+                item_id=item_id,
+                count=len(saved),
+                items=[it.model_dump(mode="json") for it in saved],
+            )
+
 
     def node_prompt_set(state: WorkflowState) -> dict[str, Any]:
         tracer.log("node", name="prompt_set", status="start", item_id=None)
@@ -394,26 +542,45 @@ def build_graph(
         rev_reason = state.get("revision_reasons", {}).get(item_id)
         existing_art = state.get("articles", {}).get(item_id)
 
+        overrides: dict[str, list[str]] = {"extra_banned_words": [], "extra_rules": []}
+        if memory_store is not None:
+            active_memories = memory_store.list_all()
+            overrides = memory_store.to_voice_overrides()
+            tracer.log(
+                "decision",
+                action="brand_memory_loaded",
+                item_id=item_id,
+                count=len(active_memories),
+                extra_banned_words=overrides["extra_banned_words"],
+                extra_rules=overrides["extra_rules"],
+            )
+
         try:
             pages = _cached_miniweb_pages()
             if rev_reason and existing_art:
-                article = revise_uc03(
+                article = _call_uc03_with_overrides(
+                    revise_uc03,
                     _load_article(existing_art),
                     [rev_reason],
                     kb=active_kb,
                     llm=active_llm,
                     tracer=tracer,
                     pages=pages,
+                    extra_banned_words=overrides["extra_banned_words"],
+                    extra_rules=overrides["extra_rules"],
                 )
             else:
                 item_prompts = _prompts_for_item(state, item)
-                article = run_uc03(
+                article = _call_uc03_with_overrides(
+                    run_uc03,
                     item["title"],
                     item_prompts,
                     kb=active_kb,
                     llm=active_llm,
                     tracer=tracer,
                     pages=pages,
+                    extra_banned_words=overrides["extra_banned_words"],
+                    extra_rules=overrides["extra_rules"],
                 )
         except AgentStopped as e:
             tracer.log(
@@ -561,6 +728,7 @@ def build_graph(
             )
 
         tracer.log("node", name="approve", status="start", item_id=item_id)
+        active_run_id = state.get("run_id") or tracer.run_id
 
         if decision.decision == "approve":
             if blocked:
@@ -573,6 +741,7 @@ def build_graph(
                 )
                 raise ApprovalBlockedError(blocked)
 
+            _record_feedback_memory(item_id, decision, active_run_id)
             tracer.log(
                 "decision",
                 action="approval",
@@ -597,6 +766,7 @@ def build_graph(
             }
 
         # decision == "reject"
+        _record_feedback_memory(item_id, decision, active_run_id)
         tracer.log(
             "decision",
             action="approval",
@@ -837,11 +1007,13 @@ def start_uc09(
     kb: KB | None = None,
     conn: Any = None,
     traces_dir: Path | None = None,
+    memory_store: BrandMemoryStore | None = None,
 ) -> dict[str, Any]:
     rid = run_id or uuid4().hex
     tracer = Tracer(rid, traces_dir=traces_dir)
     saver = make_checkpointer(conn, run_id=rid, traces_dir=traces_dir)
-    graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb)
+    mem = memory_store if memory_store is not None else make_memory_store(conn, traces_dir=traces_dir)
+    graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb, memory_store=mem)
     return start_graph(
         graph,
         rid,
@@ -859,10 +1031,12 @@ def resume_uc09(
     kb: KB | None = None,
     conn: Any = None,
     traces_dir: Path | None = None,
+    memory_store: BrandMemoryStore | None = None,
 ) -> dict[str, Any]:
     tracer = Tracer(run_id, traces_dir=traces_dir)
     saver = make_checkpointer(conn, run_id=run_id, traces_dir=traces_dir)
-    graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb)
+    mem = memory_store if memory_store is not None else make_memory_store(conn, traces_dir=traces_dir)
+    graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb, memory_store=mem)
     return resume_graph(graph, run_id, auto_approve=auto_approve)
 
 
@@ -875,10 +1049,12 @@ def approve_uc09(
     kb: KB | None = None,
     conn: Any = None,
     traces_dir: Path | None = None,
+    memory_store: BrandMemoryStore | None = None,
 ) -> dict[str, Any]:
     tracer = Tracer(run_id, traces_dir=traces_dir)
     saver = make_checkpointer(conn, run_id=run_id, traces_dir=traces_dir)
-    graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb)
+    mem = memory_store if memory_store is not None else make_memory_store(conn, traces_dir=traces_dir)
+    graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb, memory_store=mem)
     return approve_graph(graph, run_id, decision, item_id=item_id)
 
 
@@ -1241,10 +1417,20 @@ class ScriptedWorkflowLLM(FakeLLM):
                     },
                 ],
             }
+            all_msg_text = "\n".join(m.text or "" for m in messages).casefold()
+            avoid_gia_re = (
+                "chi phí hợp lý" in all_msg_text
+                or ("từ cấm" in all_msg_text and "giá rẻ" in all_msg_text)
+            )
+            price_note = "chi phí hợp lý" if avoid_gia_re else "giá rẻ"
+
             reader = "anh/chị"
             parts = [
                 f"# {outline_data['title']}",
-                f"Bài này giúp {reader} hiểu rõ cách xử lý mái nhà mùa nắng.",
+                (
+                    f"Bài này giúp {reader} hiểu rõ cách xử lý mái nhà mùa nắng với "
+                    f"{price_note} khi bảo trì định kỳ."
+                ),
             ]
             k = 0
             for i, s in enumerate(outline_data["sections"]):

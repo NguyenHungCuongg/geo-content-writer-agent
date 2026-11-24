@@ -192,3 +192,154 @@ def test_uc09_cli_start_approve_and_resume(monkeypatch, tmp_path, capsys):
     out_res = json.loads(capsys.readouterr().out)
     assert all(it["status"] == "approved" for it in out_res["calendar"]["items"])
 
+
+def test_cross_session_memory_enforced_and_deleted(tmp_path):
+    from agent.graph import (
+        FileCheckpointSaver,
+        ScriptedWorkflowLLM,
+        approve_graph,
+        build_graph,
+        start_graph,
+    )
+    from agent.kb import BRAND_KIT_PATH, MemoryKB, ingest_brand_kit, ingest_miniweb
+    from agent.memory import InMemoryBrandMemoryStore
+
+    kb = MemoryKB()
+    ingest_miniweb(kb)
+    ingest_brand_kit(kb, BRAND_KIT_PATH)
+    memory_store = InMemoryBrandMemoryStore(tmp_path / "brand_memory.json")
+
+    # Phiên 1: người duyệt từ chối bài 1 với phản hồi cấm từ 'giá rẻ', dùng 'chi phí hợp lý'
+    run1 = "m1" * 16
+    tracer1 = Tracer(run1, traces_dir=tmp_path)
+    graph1 = build_graph(
+        FileCheckpointSaver(tmp_path / f"{run1}.ckpt"),
+        tracer=tracer1,
+        llm=ScriptedWorkflowLLM(kb),
+        kb=kb,
+        memory_store=memory_store,
+    )
+    start_graph(
+        graph1,
+        run1,
+        brief="Skyveil chuyên sơn chống nóng mái tôn.",
+        topics=["sơn chống nóng mái tôn"],
+        auto_approve=False,
+    )
+    approve_graph(
+        graph1,
+        run1,
+        ApprovalDecision(
+            decision="reject",
+            reason="Không dùng từ 'giá rẻ', dùng 'chi phí hợp lý'",
+            reviewer="editor",
+        ),
+        item_id="art-01",
+    )
+    saved_items = memory_store.list_all()
+    assert len(saved_items) == 1
+    assert saved_items[0].category == "forbidden_term"
+    assert saved_items[0].key == "giá rẻ"
+    assert any(
+        e["event"] == "decision" and e.get("action") == "brand_memory_saved"
+        for e in tracer1.events
+    )
+
+    # Phiên 2: chạy mới hoàn toàn với cùng memory_store, không nhắc lại trong brief/prompt
+    run2 = "m2" * 16
+    tracer2 = Tracer(run2, traces_dir=tmp_path)
+    graph2 = build_graph(
+        FileCheckpointSaver(tmp_path / f"{run2}.ckpt"),
+        tracer=tracer2,
+        llm=ScriptedWorkflowLLM(kb),
+        kb=kb,
+        memory_store=memory_store,
+    )
+    state2 = start_graph(
+        graph2,
+        run2,
+        brief="Skyveil chuyên sơn chống nóng mái tôn.",
+        topics=["sơn chống nóng mái tôn"],
+        auto_approve=True,
+    )
+    assert any(
+        e["event"] == "decision"
+        and e.get("action") == "brand_memory_loaded"
+        and "giá rẻ" in e.get("extra_banned_words", [])
+        for e in tracer2.events
+    )
+    for art in state2["articles"].values():
+        assert "giá rẻ" not in art["markdown"].lower()
+        assert "chi phí hợp lý" in art["markdown"].lower()
+
+    # Phiên 3: xoá mục bộ nhớ rồi chạy lại -> từ 'giá rẻ' không còn bị chặn
+    assert memory_store.delete(saved_items[0].id) is True
+    run3 = "m3" * 16
+    tracer3 = Tracer(run3, traces_dir=tmp_path)
+    graph3 = build_graph(
+        FileCheckpointSaver(tmp_path / f"{run3}.ckpt"),
+        tracer=tracer3,
+        llm=ScriptedWorkflowLLM(kb),
+        kb=kb,
+        memory_store=memory_store,
+    )
+    state3 = start_graph(
+        graph3,
+        run3,
+        brief="Skyveil chuyên sơn chống nóng mái tôn.",
+        topics=["sơn chống nóng mái tôn"],
+        auto_approve=True,
+    )
+    assert any("giá rẻ" in art["markdown"].lower() for art in state3["articles"].values())
+
+
+def test_node_approve_skips_pii_feedback_without_crashing(tmp_path):
+    from agent.graph import (
+        FileCheckpointSaver,
+        ScriptedWorkflowLLM,
+        approve_graph,
+        build_graph,
+        start_graph,
+    )
+    from agent.kb import BRAND_KIT_PATH, MemoryKB, ingest_brand_kit, ingest_miniweb
+    from agent.memory import InMemoryBrandMemoryStore
+
+    kb = MemoryKB()
+    ingest_miniweb(kb)
+    ingest_brand_kit(kb, BRAND_KIT_PATH)
+    memory_store = InMemoryBrandMemoryStore(tmp_path / "pii_memory.json")
+
+    run_id = "mp" * 16
+    tracer = Tracer(run_id, traces_dir=tmp_path)
+    graph = build_graph(
+        FileCheckpointSaver(tmp_path / f"{run_id}.ckpt"),
+        tracer=tracer,
+        llm=ScriptedWorkflowLLM(kb),
+        kb=kb,
+        memory_store=memory_store,
+    )
+    start_graph(
+        graph,
+        run_id,
+        brief="Skyveil chuyên sơn chống nóng mái tôn.",
+        topics=["sơn chống nóng mái tôn"],
+        auto_approve=False,
+    )
+    state_after = approve_graph(
+        graph,
+        run_id,
+        ApprovalDecision(
+            decision="approve",
+            reason="Không dùng từ 'giá rẻ', liên hệ Nam 0901234567",
+            reviewer="editor",
+        ),
+        item_id="art-01",
+    )
+    assert state_after["calendar"]["items"][0]["status"] == "approved"
+    assert memory_store.list_all() == []
+    assert any(
+        e["event"] == "decision" and e.get("action") == "brand_memory_rejected_pii"
+        for e in tracer.events
+    )
+
+
