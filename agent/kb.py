@@ -277,6 +277,13 @@ class MemoryKB:
     def get(self, chunk_id: str) -> Chunk | None:
         return self._chunks.get(chunk_id)
 
+    _STOPWORDS = frozenset({
+        "theo", "la", "co", "bao", "nhieu", "trong", "cua", "va", "cho",
+        "di", "den", "tu", "voi", "cac", "nhung", "mot", "duoc", "ve",
+        "nay", "ai", "nhu", "the", "nao", "gi", "tai", "sao", "khi", "o",
+        "nam", "ngay", "bai", "viet", "phan", "tram",
+    })
+
     def search(self, query: str, k: int = 5) -> list[Hit]:
         # Không bao giờ trả chunk suspicious
         candidates = [c for c in self._chunks.values() if not c.suspicious]
@@ -284,6 +291,7 @@ class MemoryKB:
         if not query_words:
             return []
 
+        content_q = query_words - self._STOPWORDS
         scored: list[tuple[float, Chunk]] = []
         for c in candidates:
             text_words = re.findall(r"\w+", remove_accents(c.text.lower()))
@@ -291,32 +299,48 @@ class MemoryKB:
             domain_words = re.findall(r"\w+", remove_accents(c.domain.lower()))
 
             t_counts = Counter(text_words)
-            # Tần suất từ căn bậc hai để bão hòa vừa phải cho tài liệu dài
-            score = sum(math.sqrt(t_counts[w]) * 2.0 for w in query_words if w in t_counts)
-
-            # Khớp tiêu đề trang: trọng số cao
             title_counts = Counter(title_words)
-            score += sum(2.0 for w in query_words if w in title_counts)
-
-            # Khớp tên miền / cơ quan nguồn (ví dụ baolaocai, tuoitre, vietnamplus)
             domain_counts = Counter(domain_words)
-            score += sum(4.0 for w in query_words if w in domain_counts)
 
-            # Độ bao phủ (coverage bonus):
-            # càng nhiều từ khoá khác nhau trong truy vấn xuất hiện càng cao
             matched_q = sum(
                 1 for w in query_words
                 if w in t_counts or w in title_counts or w in domain_counts
             )
-            score += matched_q * 1.5
+            if matched_q == 0:
+                continue
 
-            # Trọng số độ tin cậy của nguồn (trust tier): ưu tiên nguồn chuẩn A và B
+            matched_content = sum(
+                1 for w in content_q
+                if w in t_counts or w in title_counts or w in domain_counts
+            )
+            if content_q and matched_content == 0:
+                continue
+
+            def _w_weight(w: str) -> float:
+                return 0.2 if w in self._STOPWORDS else 1.0
+
+            # Tần suất từ căn bậc hai để bão hòa vừa phải cho tài liệu dài
+            score = sum(
+                math.sqrt(t_counts[w]) * 2.0 * _w_weight(w)
+                for w in query_words if w in t_counts
+            )
+
+            # Khớp tiêu đề trang: trọng số cao
+            score += sum(2.5 * _w_weight(w) for w in query_words if w in title_counts)
+
+            # Khớp tên miền / cơ quan nguồn (ví dụ baolaocai, tuoitre, vietnamplus)
+            score += sum(4.0 * _w_weight(w) for w in query_words if w in domain_counts)
+
+            # Độ bao phủ (coverage bonus) theo từ khoá thực chất
+            score += matched_content * 1.5 + (matched_q - matched_content) * 0.2
+
+            # Tie-breaker theo độ tin cậy của nguồn (trust tier) khi đã có từ khoá khớp
             if c.trust_tier == "A":
-                score += 6.0
+                score += 1.5
             elif c.trust_tier == "B":
-                score += 4.0
+                score += 1.0
             elif c.trust_tier == "brand":
-                score += 2.0
+                score += 0.5
 
             if score > 0:
                 scored.append((float(score), c))
@@ -672,7 +696,7 @@ def ingest_miniweb(kb: KB, manifest_path: Path | None = None) -> int:
                 title = m.group(1).strip()
 
         if title and title not in text:
-            text = f"{title}\n\n{text}".strip()
+            text = f"{title}\n{text}".strip()
 
         page = Page(
             url=item["url"],

@@ -76,7 +76,7 @@ Trạng thái: `⬜ Chưa làm` · `🟨 Đang làm` · `✅ Xong` · `⛔ Bị 
 | 1 | UC-04: bộ 40 claim gán nhãn & Multi-Agent K6 coordination trace | [#46](https://github.com/se373agenticengineering/nhom-08/issues/46) | @LeVong123 | 0 | 27/11 | ⬜ | |
 | 2 | UC-09: bộ nhớ thương hiệu dài hạn, lọc PII, 2 tool & 2 eval case | [#47](https://github.com/se373agenticengineering/nhom-08/issues/47) | @NguyenHungCuongg | 0 | 27/11 | ⬜ | |
 | 3 | UC-03: guardrails tuân thủ (chống bôi nhọ, chữ ẩn) & nối bộ nhớ | [#48](https://github.com/se373agenticengineering/nhom-08/issues/48) | @gooderday1805 | 0, 2 (interface) | 27/11 | ⬜ | |
-| 4 | UC-02: chống prompt/skill injection nâng cao (`check_skill_safety`) & tối ưu RAG | [#49](https://github.com/se373agenticengineering/nhom-08/issues/49) | @senkochi | 0 | 27/11 | ✅ | 2e360c3 |
+| 4 | UC-02: chống prompt/skill injection nâng cao (`check_skill_safety`) & tối ưu RAG | [#49](https://github.com/se373agenticengineering/nhom-08/issues/49) | @senkochi | 0 | 27/11 | ✅ | [#56](https://github.com/se373agenticengineering/nhom-08/pull/56) |
 | 5 | Eval an toàn (7 case tấn công mục 4.3), chi phí token & `--compare` regression | [#50](https://github.com/se373agenticengineering/nhom-08/issues/50) | @hoangpham1006 | 1-4 (interface) | 29/11 | ⬜ | |
 | 6 | App & Observability: trình xem trace, tra ngược trích dẫn, UI bộ nhớ & eval | [#51](https://github.com/se373agenticengineering/nhom-08/issues/51) | @NguyenHungCuongg | 1, 2, 5 (interface) | 30/11 | ⬜ | |
 | 7 | Chạy Regression Eval Live (Phase 2 vs Phase 3) & cập nhật `traces/samples/` | [#52](https://github.com/se373agenticengineering/nhom-08/issues/52) | @hoangpham1006 (cùng nhóm) | 1-6 | 02/12 | ⬜ | |
