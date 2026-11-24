@@ -228,6 +228,10 @@ def _call_uc03_with_overrides(
     (qua bản sao tạm brand_kit_path đã trộn banned_words và rules).
     """
     params = inspect.signature(fn).parameters
+    if "extra_banned_words" in params and "extra_rules" in params:
+        kwargs["extra_banned_words"] = extra_banned_words
+        kwargs["extra_rules"] = extra_rules
+        return fn(*args, **kwargs)
     if "extra_banned_words" in params:
         kwargs["extra_banned_words"] = extra_banned_words
     if "extra_rules" in params:
@@ -638,6 +642,28 @@ def build_graph(
                 tracer=tracer,
                 max_rounds=2,
             )
+            if memory_store is not None:
+                overrides = memory_store.to_voice_overrides()
+                violated = [
+                    w
+                    for w in overrides["extra_banned_words"]
+                    if phrase_pattern(w).search(checked_art.markdown)
+                ]
+                if violated:
+                    fb = overrides["extra_rules"] or [
+                        f"Không dùng từ cấm trong bộ nhớ thương hiệu: {violated}"
+                    ]
+                    checked_art = _call_uc03_with_overrides(
+                        revise_uc03,
+                        checked_art,
+                        fb,
+                        kb=active_kb,
+                        llm=active_llm,
+                        tracer=tracer,
+                        pages=_cached_miniweb_pages(),
+                        extra_banned_words=overrides["extra_banned_words"],
+                        extra_rules=overrides["extra_rules"],
+                    )
         except AgentStopped as e:
             tracer.log(
                 "node",

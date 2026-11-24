@@ -38,6 +38,17 @@ def test_check_no_pii_allows_technical_numbers():
         assert check_no_pii(text) == []
 
 
+def test_check_no_pii_catches_formatted_landline_cccd_and_bank_account():
+    formatted_pii = [
+        "Gọi máy bàn (028) 3812 3456 hoặc 024.3812.3456 để đặt lịch",
+        "CCCD: 079 203 001 234 cấp tại TP.HCM",
+        "Chuyển khoản STK Vietcombank: 1903 1234 5678 90",
+    ]
+    for text in formatted_pii:
+        assert check_no_pii(text) != [], f"Không bắt được PII trong: {text}"
+
+
+
 def test_brand_memory_crud_and_expiration(tmp_path):
     path = tmp_path / "mem.json"
     store = InMemoryBrandMemoryStore(path)

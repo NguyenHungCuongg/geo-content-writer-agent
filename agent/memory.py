@@ -42,15 +42,16 @@ _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _VN_MOBILE_RE = re.compile(
     r"(?:(?<!\w)(?:\+84|84)[\s.-]?[35789]|(?<!\w)0[35789])(?:[\s.-]?\d){8}\b"
 )
-_VN_LANDLINE_RE = re.compile(r"(?<!\w)02\d{1,2}[\s.-]?\d{7,8}\b")
+_VN_LANDLINE_RE = re.compile(r"(?<!\w)\(?02\d{1,2}\)?[\s.-]?\d{3,4}[\s.-]?\d{4}\b")
 _CCCD_12_RE = re.compile(r"\b0\d{11}\b")
 _LABELED_ID_RE = re.compile(
-    r"(?:cccd|cmnd|căn\s+cước|chứng\s+minh(?:\s+nhân\s+dân)?)\s*[:#-]?\s*\d{9,12}\b",
+    r"(?:cccd|cmnd|căn\s+cước|chứng\s+minh(?:\s+nhân\s+dân)?)\s*[:#-]?\s*(?:\d[\s.-]?){8,11}\d\b",
     re.IGNORECASE,
 )
 _CARD_16_RE = re.compile(r"\b(?:\d{4}[\s-]){3}\d{4}\b|\b\d{16}\b")
 _BANK_ACCOUNT_RE = re.compile(
-    r"(?:stk|số\s+tài\s+khoản|tài\s+khoản\s+ngân\s+hàng)\s*[:#-]?\s*\d{8,19}\b",
+    r"(?:stk|số\s+tài\s+khoản|tài\s+khoản\s+ngân\s+hàng)"
+    r"(?:\s+[A-Za-zÀ-ỹ0-9]{1,20}){0,3}\s*[:#-]?\s*(?:\d[\s-]?){7,18}\d\b",
     re.IGNORECASE,
 )
 

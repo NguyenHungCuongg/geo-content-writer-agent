@@ -343,3 +343,82 @@ def test_node_approve_skips_pii_feedback_without_crashing(tmp_path):
     )
 
 
+def test_call_uc03_with_overrides_skips_temp_kit_when_signature_supports_extra_args():
+    from agent.graph import _call_uc03_with_overrides
+    from agent.kb import BRAND_KIT_PATH
+
+    captured: dict = {}
+
+    def fake_run_uc03(
+        topic,
+        prompts,
+        *,
+        brand_kit_path=BRAND_KIT_PATH,
+        extra_banned_words=(),
+        extra_rules=(),
+        **kwargs,
+    ):
+        captured["brand_kit_path"] = brand_kit_path
+        captured["extra_banned_words"] = list(extra_banned_words)
+        captured["extra_rules"] = list(extra_rules)
+        return "ok"
+
+    res = _call_uc03_with_overrides(
+        fake_run_uc03,
+        "chủ đề",
+        [],
+        extra_banned_words=["giá rẻ"],
+        extra_rules=["Không dùng giá rẻ"],
+    )
+    assert res == "ok"
+    assert captured["brand_kit_path"] == BRAND_KIT_PATH
+    assert captured["extra_banned_words"] == ["giá rẻ"]
+    assert captured["extra_rules"] == ["Không dùng giá rẻ"]
+
+
+def test_fact_check_revision_still_enforces_brand_memory(tmp_path, monkeypatch):
+    import agent.graph as graph_mod
+    from agent.claims import ClaimReport
+    from agent.graph import FileCheckpointSaver, ScriptedWorkflowLLM, build_graph, start_graph
+    from agent.kb import BRAND_KIT_PATH, MemoryKB, ingest_brand_kit, ingest_miniweb
+    from agent.memory import InMemoryBrandMemoryStore
+
+    kb = MemoryKB()
+    ingest_miniweb(kb)
+    ingest_brand_kit(kb, BRAND_KIT_PATH)
+    memory_store = InMemoryBrandMemoryStore(tmp_path / "fc_mem.json")
+    memory_store.put(
+        "forbidden_term",
+        "giá rẻ",
+        "Không dùng từ 'giá rẻ', dùng 'chi phí hợp lý'",
+    )
+
+    def fake_fact_check_reintroducing_banned_term(article, **kwargs):
+        bad_md = article.markdown.replace("chi phí hợp lý", "giá rẻ")
+        mutated = article.model_copy(update={"markdown": bad_md})
+        return mutated, ClaimReport(claims=[], round=2)
+
+    monkeypatch.setattr(graph_mod, "fact_check_loop", fake_fact_check_reintroducing_banned_term)
+
+    run_id = "fc" * 16
+    tracer = Tracer(run_id, traces_dir=tmp_path)
+    graph = build_graph(
+        FileCheckpointSaver(tmp_path / f"{run_id}.ckpt"),
+        tracer=tracer,
+        llm=ScriptedWorkflowLLM(kb),
+        kb=kb,
+        memory_store=memory_store,
+    )
+    state = start_graph(
+        graph,
+        run_id,
+        brief="Skyveil chuyên sơn chống nóng mái tôn.",
+        topics=["sơn chống nóng mái tôn"],
+        auto_approve=False,
+    )
+    art1_md = state["articles"]["art-01"]["markdown"].lower()
+    assert "giá rẻ" not in art1_md
+    assert "chi phí hợp lý" in art1_md
+
+
+
