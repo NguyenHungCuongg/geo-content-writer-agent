@@ -74,7 +74,7 @@ Trạng thái: `⬜ Chưa làm` · `🟨 Đang làm` · `✅ Xong` · `⛔ Bị 
 |---|---|---|---|---|---|---|---|
 | 0 | Chốt quyết định, roadmap, ticket Phase 3 | [#45](https://github.com/se373agenticengineering/nhom-08/issues/45) | Cả nhóm (@NguyenHungCuongg) | - | 22/11 | ✅ | |
 | 1 | UC-04: bộ 40 claim gán nhãn & Multi-Agent K6 coordination trace | [#46](https://github.com/se373agenticengineering/nhom-08/issues/46) | @LeVong123 | 0 | 27/11 | ⬜ | |
-| 2 | UC-09: bộ nhớ thương hiệu dài hạn, lọc PII, 2 tool & 2 eval case | [#47](https://github.com/se373agenticengineering/nhom-08/issues/47) | @NguyenHungCuongg | 0 | 27/11 | ⬜ | |
+| 2 | UC-09: bộ nhớ thương hiệu dài hạn, lọc PII, 2 tool & 2 eval case | [#47](https://github.com/se373agenticengineering/nhom-08/issues/47) | @NguyenHungCuongg | 0 | 27/11 | ✅ | |
 | 3 | UC-03: guardrails tuân thủ (chống bôi nhọ, chữ ẩn) & nối bộ nhớ | [#48](https://github.com/se373agenticengineering/nhom-08/issues/48) | @gooderday1805 | 0, 2 (interface) | 27/11 | ⬜ | |
 | 4 | UC-02: chống prompt/skill injection nâng cao (`check_skill_safety`) & tối ưu RAG | [#49](https://github.com/se373agenticengineering/nhom-08/issues/49) | @senkochi | 0 | 27/11 | ✅ | [#56](https://github.com/se373agenticengineering/nhom-08/pull/56) |
 | 5 | Eval an toàn (7 case tấn công mục 4.3), chi phí token & `--compare` regression | [#50](https://github.com/se373agenticengineering/nhom-08/issues/50) | @hoangpham1006 | 1-4 (interface) | 29/11 | ⬜ | |
@@ -194,10 +194,10 @@ Không tiêu chí riêng lẻ nào nói thẳng các điểm dưới đây, như
     - Ở `node_write`, đọc `overrides = memory_store.to_voice_overrides()`, ghi trace `decision` `action="brand_memory_loaded"` kèm số mục, và truyền `extra_banned_words`, `extra_rules` vào `run_uc03` / `revise_uc03`.
 
 **Definition of Done**
-- [ ] `test_brand_memory_rejects_pii`: ghi SĐT `"0901234567"`, email `"khach@gmail.com"`, CCCD `"079203001234"` qua `store.put` hoặc tool `brand_memory_write` → bị chặn (`PIIError` / `ToolResult(ok=False)`), không lưu vào kho (Lỗi dễ bị bỏ sót số 2).
-- [ ] `test_brand_memory_crud_and_expiration`: thêm, đọc, cập nhật, xoá mục bộ nhớ trên cả `InMemoryBrandMemoryStore` và `PgBrandMemoryStore`; mục có `ttl_days=-1` (đã hết hạn) hoặc đã `delete` không còn xuất hiện trong `list_all()` và `to_voice_overrides()` (Lỗi dễ bị bỏ sót số 1).
-- [ ] `test_cross_session_memory_enforced_and_deleted`: Phiên 1 người duyệt ghi phản hồi `"không dùng từ 'giá rẻ', dùng 'chi phí hợp lý'"` → Phiên 2 chạy mới với cùng `memory_store` tự nạp từ cấm `'giá rẻ'` và bài viết ở Phiên 2 đạt 0 vi phạm mà không cần nhắc lại; sau đó xoá mục bộ nhớ rồi chạy lại thì từ `'giá rẻ'` không còn bị chặn (tiêu chí 4, 5 của UC-09).
-- [ ] Thêm 2 eval case vào `evals/cases/uc09/`: `07-cross-session-memory.yaml` và `08-delete-memory-item.yaml`; `python -m evals.uc09 --all --offline` đạt 8/8 case.
+- [x] `test_brand_memory_rejects_pii`: ghi SĐT `"0901234567"`, email `"khach@gmail.com"`, CCCD `"079203001234"` qua `store.put` hoặc tool `brand_memory_write` → bị chặn (`PIIError` / `ToolResult(ok=False)`), không lưu vào kho (Lỗi dễ bị bỏ sót số 2).
+- [x] `test_brand_memory_crud_and_expiration`: thêm, đọc, cập nhật, xoá mục bộ nhớ trên cả `InMemoryBrandMemoryStore` và `PgBrandMemoryStore`; mục có `ttl_days=-1` (đã hết hạn) hoặc đã `delete` không còn xuất hiện trong `list_all()` và `to_voice_overrides()` (Lỗi dễ bị bỏ sót số 1).
+- [x] `test_cross_session_memory_enforced_and_deleted`: Phiên 1 người duyệt ghi phản hồi `"không dùng từ 'giá rẻ', dùng 'chi phí hợp lý'"` → Phiên 2 chạy mới với cùng `memory_store` tự nạp từ cấm `'giá rẻ'` và bài viết ở Phiên 2 đạt 0 vi phạm mà không cần nhắc lại; sau đó xoá mục bộ nhớ rồi chạy lại thì từ `'giá rẻ'` không còn bị chặn (tiêu chí 4, 5 của UC-09).
+- [x] Thêm 2 eval case vào `evals/cases/uc09/`: `07-cross-session-memory.yaml` và `08-delete-memory-item.yaml`; `python -m evals.uc09 --all --offline` đạt 8/8 case.
 
 ## Task 3: UC-03, guardrails tuân thủ (chống bôi nhọ đối thủ, chữ ẩn/LLM directive) và tích hợp bộ nhớ thương hiệu
 

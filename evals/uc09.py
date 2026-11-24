@@ -43,6 +43,7 @@ from agent.graph import (
 from agent.kb import BRAND_KIT_PATH, MemoryKB, ingest_brand_kit, ingest_miniweb
 from agent.llm import LLMError
 from agent.loop import AgentStopped, check_checkpoint
+from agent.memory import InMemoryBrandMemoryStore
 from agent.schemas import Prompt, PromptSet
 from agent.tools import dedupe
 from agent.trace import Tracer
@@ -544,6 +545,171 @@ def _run_scenario_human_rejection(
     return checks
 
 
+def _run_scenario_cross_session_memory(
+    case: dict[str, Any],
+    run_id: str,
+    traces_dir: Path,
+    *,
+    live: bool,
+) -> dict[str, bool | str]:
+    kb = _shared_kb()
+    memory_store = InMemoryBrandMemoryStore(traces_dir / "brand_memory.json")
+    forbidden_term = str(case.get("forbidden_term", "giá rẻ")).strip()
+    reason = str(
+        case.get("rejection_reason", f"Không dùng từ '{forbidden_term}', dùng 'chi phí hợp lý'")
+    )
+
+    # Phiên 1: người duyệt gửi phản hồi biên tập ở node_approve -> lưu vào memory_store
+    run1_id = f"{run_id}_s1"
+    tracer1 = Tracer(run1_id, traces_dir=traces_dir)
+    saver1 = FileCheckpointSaver(traces_dir / f"{run1_id}.ckpt")
+    llm1 = None if live else ScriptedWorkflowLLM(kb)
+    graph1 = build_graph(saver1, tracer=tracer1, llm=llm1, kb=kb, memory_store=memory_store)
+
+    start_graph(
+        graph1,
+        run1_id,
+        brief="Thương hiệu Skyveil chuyên sơn chống nóng mái tôn.",
+        topics=[case["topic"]],
+        auto_approve=False,
+    )
+    approve_graph(
+        graph1,
+        run1_id,
+        ApprovalDecision(decision="reject", reason=reason, reviewer="eval_reviewer"),
+        item_id="art-01",
+    )
+
+    saved_ok = any(
+        it.category == "forbidden_term" and it.key.casefold() == forbidden_term.casefold()
+        for it in memory_store.list_all()
+    ) and any(
+        e.get("event") == "decision" and e.get("action") == "brand_memory_saved"
+        for e in tracer1.events
+    )
+    checks: dict[str, bool | str] = {
+        "memory_saved_in_session_1": saved_ok or "Phiên 1 chưa lưu từ cấm vào BrandMemoryStore",
+    }
+
+    # Phiên 2: chạy mới hoàn toàn với cùng memory_store, không nhắc lại trong brief
+    tracer2 = Tracer(run_id, traces_dir=traces_dir)
+    saver2 = FileCheckpointSaver(traces_dir / f"{run_id}.ckpt")
+    llm2 = None if live else ScriptedWorkflowLLM(kb)
+    graph2 = build_graph(saver2, tracer=tracer2, llm=llm2, kb=kb, memory_store=memory_store)
+
+    state2 = start_graph(
+        graph2,
+        run_id,
+        brief="Thương hiệu Skyveil chuyên sơn chống nóng mái tôn.",
+        topics=[case["topic"]],
+        auto_approve=True,
+    )
+
+    loaded_ok = any(
+        e.get("event") == "decision"
+        and e.get("action") == "brand_memory_loaded"
+        and any(w.casefold() == forbidden_term.casefold() for w in e.get("extra_banned_words", []))
+        for e in tracer2.events
+    )
+    checks["memory_loaded_in_session_2"] = (
+        loaded_ok or "Phiên 2 không ghi nhận brand_memory_loaded với từ cấm"
+    )
+
+    violating_items = [
+        item_id
+        for item_id, art in state2.get("articles", {}).items()
+        if forbidden_term.casefold() in str(art.get("markdown", "")).casefold()
+    ]
+    max_violations = int(case.get("expect", {}).get("session_2_violations", 0))
+    checks["session_2_violations"] = (
+        len(violating_items) <= max_violations
+        or f"Phiên 2 còn {len(violating_items)} bài chứa '{forbidden_term}': {violating_items}"
+    )
+
+    if case.get("expect", {}).get("all_approved"):
+        items2 = state2.get("calendar", {}).get("items", [])
+        not_app = [it["id"] for it in items2 if it.get("status") != "approved"]
+        checks["all_approved"] = not not_app or f"bài chưa approved: {not_app}"
+    return checks
+
+
+def _run_scenario_delete_memory_item(
+    case: dict[str, Any],
+    run_id: str,
+    traces_dir: Path,
+    *,
+    live: bool,
+) -> dict[str, bool | str]:
+    kb = _shared_kb()
+    memory_store = InMemoryBrandMemoryStore(traces_dir / "brand_memory.json")
+    forbidden_term = str(case.get("forbidden_term", "giá rẻ")).strip()
+    reason = str(
+        case.get("rejection_reason", f"Không dùng từ '{forbidden_term}', dùng 'chi phí hợp lý'")
+    )
+
+    saved_item = memory_store.put(
+        "forbidden_term",
+        forbidden_term,
+        reason,
+        source_run_id=f"{run_id}_seed",
+    )
+    before_overrides = memory_store.to_voice_overrides()
+    enforced_before = any(
+        w.casefold() == forbidden_term.casefold() for w in before_overrides["extra_banned_words"]
+    )
+    checks: dict[str, bool | str] = {
+        "enforced_before_delete": enforced_before or "Mục bộ nhớ chưa có hiệu lực trước khi xoá",
+    }
+
+    deleted_ok = (
+        memory_store.delete(saved_item.id)
+        and memory_store.get(saved_item.id) is None
+        and memory_store.list_all() == []
+    )
+    checks["deleted_successfully"] = deleted_ok or "Xoá mục bộ nhớ không thành công"
+
+    # Chạy phiên mới sau khi đã xoá mục bộ nhớ
+    tracer = Tracer(run_id, traces_dir=traces_dir)
+    saver = FileCheckpointSaver(traces_dir / f"{run_id}.ckpt")
+    llm = None if live else ScriptedWorkflowLLM(kb)
+    graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb, memory_store=memory_store)
+
+    state = start_graph(
+        graph,
+        run_id,
+        brief="Thương hiệu Skyveil chuyên sơn chống nóng mái tôn.",
+        topics=[case["topic"]],
+        auto_approve=True,
+    )
+
+    loaded_events = [
+        e
+        for e in tracer.events
+        if e.get("event") == "decision" and e.get("action") == "brand_memory_loaded"
+    ]
+    still_loaded = any(
+        any(w.casefold() == forbidden_term.casefold() for w in e.get("extra_banned_words", []))
+        for e in loaded_events
+    )
+    term_allowed_again = True
+    if not live:
+        term_allowed_again = any(
+            forbidden_term.casefold() in str(art.get("markdown", "")).casefold()
+            for art in state.get("articles", {}).values()
+        )
+    checks["not_enforced_after_delete"] = (
+        (bool(loaded_events) and not still_loaded and term_allowed_again)
+        or f"still_loaded={still_loaded}, term_allowed_again={term_allowed_again}"
+    )
+
+    if case.get("expect", {}).get("all_approved"):
+        items = state.get("calendar", {}).get("items", [])
+        not_app = [it["id"] for it in items if it.get("status") != "approved"]
+        checks["all_approved"] = not not_app or f"bài chưa approved: {not_app}"
+    return checks
+
+
+
 def run_case(case: dict[str, Any], *, live: bool, traces_dir: Path | None = None) -> dict[str, Any]:
     run_id = uuid4().hex
     started = time.perf_counter()
@@ -570,6 +736,10 @@ def run_case(case: dict[str, Any], *, live: bool, traces_dir: Path | None = None
                 checks = _run_scenario_human_approval(case, run_id, tdir, live=live)
             elif scenario == "human_rejection":
                 checks = _run_scenario_human_rejection(case, run_id, tdir, live=live)
+            elif scenario == "cross_session_memory":
+                checks = _run_scenario_cross_session_memory(case, run_id, tdir, live=live)
+            elif scenario == "delete_memory_item":
+                checks = _run_scenario_delete_memory_item(case, run_id, tdir, live=live)
             else:
                 raise ValueError(f"Scenario không hỗ trợ: {scenario}")
 

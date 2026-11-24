@@ -151,6 +151,8 @@ class ApprovalDecision(BaseModel):
     decision: Literal["approve", "reject"]
     reason: str = ""
     reviewer: str = Field(min_length=1)
+    save_to_memory: bool = True
+
 
 
 PLAN_CALENDAR_SYSTEM = """\

@@ -1,0 +1,13 @@
+id: uc09-08-delete-memory-item
+topic: chống nóng mái nhà
+scenario: delete_memory_item
+rejection_reason: "Không dùng từ 'giá rẻ', dùng 'chi phí hợp lý'"
+forbidden_term: "giá rẻ"
+description: >
+  Sau khi mục bộ nhớ cấm từ 'giá rẻ' được lưu và có hiệu lực, người dùng xoá mục bộ nhớ đó
+  rồi chạy lại phiên mới: mục đã xoá không còn trong bộ nhớ và không còn chặn từ 'giá rẻ'.
+expect:
+  enforced_before_delete: true
+  deleted_successfully: true
+  not_enforced_after_delete: true
+  all_approved: true
