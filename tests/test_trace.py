@@ -552,3 +552,141 @@ def test_trace_citation_lineage_handles_uc02_and_uc09_outputs():
     assert uc09_lineage[0]["chunk_id"] == "c9:0"
 
 
+def test_trace_citation_lineage_rejects_fabricated_chunk_on_ingested_and_suspicious_url():
+    """Review fix #1: không gán verified=True khi chunk_id bịa trùng URL đã kb_ingest/kb_search
+    hoặc khi trang kb_ingest toàn bộ chunk đều bị gắn cờ suspicious."""
+    from agent.trace import trace_citation_lineage
+
+    events = [
+        {
+            "ts": "2026-11-27T13:00:01+00:00",
+            "event": "tool_call",
+            "name": "kb_ingest",
+            "args": {"url": "https://ashui.com/qcvn-09"},
+            "ok": True,
+            "data": {"url": "https://ashui.com/qcvn-09", "chunks": 2, "suspicious": 0},
+            "duration_ms": 120,
+        },
+        {
+            "ts": "2026-11-27T13:00:02+00:00",
+            "event": "tool_call",
+            "name": "kb_search",
+            "args": {"query": "QCVN 09"},
+            "ok": True,
+            "data": {
+                "results": [
+                    {"id": "ashui:0", "url": "https://ashui.com/qcvn-09", "text": "10% - 30%"}
+                ]
+            },
+            "duration_ms": 40,
+        },
+        {
+            "ts": "2026-11-27T13:00:03+00:00",
+            "event": "tool_call",
+            "name": "kb_ingest",
+            "args": {"url": "https://trap.example/bad"},
+            "ok": True,
+            "data": {"url": "https://trap.example/bad", "chunks": 2, "suspicious": 2},
+            "duration_ms": 90,
+        },
+    ]
+
+    lineage = trace_citation_lineage(
+        events,
+        citations=[
+            {
+                "n": 1,
+                "chunk_id": "fabricated:99",
+                "url": "https://ashui.com/qcvn-09",
+                "quote": "bịa đặt",
+            },
+            {
+                "n": 2,
+                "chunk_id": "trap:0",
+                "url": "https://trap.example/bad",
+                "quote": "99% người dùng",
+            },
+        ],
+    )
+    assert lineage[0]["verified"] is False
+    assert lineage[0]["tool_name"] is None
+    assert lineage[1]["verified"] is False
+    assert lineage[1]["tool_name"] is None
+
+
+def test_trace_citation_lineage_verifies_uc04_fetch_url_evidence():
+    """Review fix #2: bằng chứng UC-04 lấy từ fetch_url (chunk_id=None) phải được xác minh."""
+    from agent.trace import trace_citation_lineage
+
+    events = [
+        {
+            "ts": "2026-11-27T14:00:01+00:00",
+            "event": "tool_call",
+            "name": "fetch_url",
+            "args": {"url": "https://www.epa.gov/heatislands/using-cool-roofs"},
+            "ok": True,
+            "data": {
+                "url": "https://www.epa.gov/heatislands/using-cool-roofs",
+                "final_url": "https://www.epa.gov/heatislands/using-cool-roofs-reduce-heat-islands",
+                "text": "Cool roofs can stay more than 50°F cooler than conventional roofs.",
+            },
+            "duration_ms": 310,
+        },
+        {
+            "ts": "2026-11-27T14:00:02+00:00",
+            "event": "output",
+            "uc": "uc04",
+            "report": {
+                "claims": [
+                    {
+                        "claim": "Mái phản xạ nhiệt mát hơn trên 50°F.",
+                        "evidence": [
+                            {
+                                "chunk_id": None,
+                                "url": "https://www.epa.gov/heatislands/using-cool-roofs-reduce-heat-islands",
+                                "quote": "stay more than 50°F cooler",
+                            }
+                        ],
+                    }
+                ]
+            },
+        },
+    ]
+
+    lineage = trace_citation_lineage(events)
+    assert len(lineage) == 1
+    assert lineage[0]["verified"] is True
+    assert lineage[0]["tool_name"] == "fetch_url"
+    assert lineage[0]["tool_duration_ms"] == 310
+
+    # Không hợp thức hoá chunk_id bịa thông qua fetch_url
+    bad = trace_citation_lineage(
+        events,
+        citations=[
+            {
+                "n": 2,
+                "chunk_id": "fake-chunk:9",
+                "url": "https://www.epa.gov/heatislands/using-cool-roofs-reduce-heat-islands",
+                "quote": "stay more than 50°F cooler",
+            }
+        ],
+    )
+    assert bad[0]["verified"] is False
+    assert bad[0]["tool_name"] is None
+
+    # Kiểm chứng trực tiếp trên file trace mẫu UC-04 có sẵn trong repo
+    sample_path = (
+        Path(__file__).resolve().parents[1]
+        / "traces"
+        / "samples"
+        / "uc04"
+        / "live-success-5dc0f437.jsonl"
+    )
+    if sample_path.is_file():
+        sample_events = read_records(sample_path)
+        sample_lineage = trace_citation_lineage(sample_events)
+        assert len(sample_lineage) >= 1
+        assert all(item["verified"] is True for item in sample_lineage)
+
+
+

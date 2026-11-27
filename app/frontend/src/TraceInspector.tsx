@@ -131,9 +131,11 @@ export function TraceInspector({
   runId: string
   onClose?: () => void
 }) {
-  const [data, setData] = useState<RunTraceResponse | null>(null)
-  const [loadedRunId, setLoadedRunId] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [result, setResult] = useState<{
+    runId: string
+    data: RunTraceResponse | null
+    error: string | null
+  } | null>(null)
   const [reloadTick, setReloadTick] = useState(0)
   const [filter, setFilter] = useState<EventFilter>('all')
   const [query, setQuery] = useState('')
@@ -142,16 +144,13 @@ export function TraceInspector({
     let cancelled = false
     async function load() {
       try {
-        const result = await fetchRunTrace(runId)
+        const fetched = await fetchRunTrace(runId)
         if (!cancelled) {
-          setData(result)
-          setLoadedRunId(runId)
-          setError(null)
+          setResult({ runId, data: fetched, error: null })
         }
       } catch (err) {
         if (!cancelled) {
-          setError((err as Error).message)
-          setLoadedRunId(runId)
+          setResult({ runId, data: null, error: (err as Error).message })
         }
       }
     }
@@ -161,7 +160,9 @@ export function TraceInspector({
     }
   }, [runId, reloadTick])
 
-  const loading = loadedRunId !== runId && error === null
+  const loading = result?.runId !== runId
+  const data = result?.runId === runId ? result.data : null
+  const error = result?.runId === runId ? result.error : null
   const events = useMemo(() => data?.events ?? [], [data])
 
   const countsByType = useMemo(() => {
@@ -325,11 +326,14 @@ export function TraceInspector({
                         <td data-label="Chunk nguồn">
                           <div className="lineage-cell">
                             {item.chunk_id && <code className="num">{item.chunk_id}</code>}
-                            {item.url && (
-                              <a href={item.url} target="_blank" rel="noreferrer" className="url-break">
-                                {item.url}
-                              </a>
-                            )}
+                            {item.url &&
+                              (/^https?:\/\//i.test(item.url) ? (
+                                <a href={item.url} target="_blank" rel="noreferrer" className="url-break">
+                                  {item.url}
+                                </a>
+                              ) : (
+                                <code className="url-break">{item.url}</code>
+                              ))}
                             {item.quote && <div className="evidence-quote">&ldquo;{item.quote}&rdquo;</div>}
                           </div>
                         </td>

@@ -560,7 +560,11 @@ def _open_brand_memory_store() -> tuple[BrandMemoryStore, Any | None]:
             from agent.db import connect, migrate
 
             conn = connect({"DATABASE_URL": db_url})
-            migrate(conn)
+            try:
+                migrate(conn)
+            except Exception:
+                conn.close()
+                raise
             return PgBrandMemoryStore(conn), conn
         except Exception:
             _UNREACHABLE_DB_URLS.add(db_url)
@@ -998,7 +1002,14 @@ def _compare_eval_reports(baseline: dict[str, Any], current: dict[str, Any]) -> 
         compare_fn = getattr(evals_run, "compare_reports", None)
         if callable(compare_fn):
             raw = compare_fn(baseline, current)
-            if isinstance(raw, dict) and "by_uc" in raw and "overall" in raw:
+            if (
+                isinstance(raw, dict)
+                and isinstance(raw.get("overall"), dict)
+                and isinstance(raw.get("by_uc"), dict)
+                and all(
+                    isinstance(v, dict) and "delta" in v for v in raw["overall"].values()
+                )
+            ):
                 return raw
     except Exception:
         log.debug("Fallback sang hàm so sánh regression nội bộ", exc_info=True)

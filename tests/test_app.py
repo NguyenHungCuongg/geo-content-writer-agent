@@ -659,3 +659,83 @@ def test_get_evals_latest_returns_report_and_regression(monkeypatch, tmp_path):
     assert client.get("/evals/latest", params={"file": "../../.env"}).status_code == 400
     assert client.get("/evals/latest", params={"baseline": "../secret.json"}).status_code == 400
 
+
+def test_brand_memory_store_closes_pg_connection_on_success_error_and_migrate_failure(
+    monkeypatch, tmp_path
+):
+    """Review fix #4: kết nối Postgres luôn được đóng kể cả khi migrate lỗi hoặc route trả 404."""
+    import agent.db as db_mod
+    from agent.memory import InMemoryBrandMemoryStore
+
+    monkeypatch.setattr(main, "TRACES_DIR", tmp_path)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://fake-test-host/db")
+    main._UNREACHABLE_DB_URLS.discard("postgresql://fake-test-host/db")
+
+    created_conns = []
+
+    class FakeCursor:
+        rowcount = 0
+
+        def fetchall(self):
+            return []
+
+        def fetchone(self):
+            return None
+
+    class FakeConn:
+        def __init__(self):
+            self.closed = False
+            created_conns.append(self)
+
+        def execute(self, *args, **kwargs):
+            return FakeCursor()
+
+        def close(self):
+            self.closed = True
+
+    # 1. migrate() lỗi -> vẫn phải đóng conn trước khi fallback sang InMemoryBrandMemoryStore
+    monkeypatch.setattr(db_mod, "connect", lambda *a, **kw: FakeConn())
+    monkeypatch.setattr(db_mod, "migrate", lambda conn: (_ for _ in ()).throw(RuntimeError("boom")))
+    store, conn = main._open_brand_memory_store()
+    assert isinstance(store, InMemoryBrandMemoryStore)
+    assert conn is None
+    assert len(created_conns) == 1 and created_conns[0].closed is True
+
+    # 2. migrate() thành công -> get_brand_memory_store() đóng conn sau GET 200 và DELETE 404
+    main._UNREACHABLE_DB_URLS.discard("postgresql://fake-test-host/db")
+    monkeypatch.setattr(db_mod, "migrate", lambda conn: None)
+
+    assert client.get("/brand-memory").status_code == 200
+    assert created_conns[-1].closed is True
+
+    assert client.delete("/brand-memory/nonexistent").status_code == 404
+    assert created_conns[-1].closed is True
+
+    main._UNREACHABLE_DB_URLS.discard("postgresql://fake-test-host/db")
+
+
+def test_compare_eval_reports_falls_back_on_incompatible_external_shape(monkeypatch):
+    """Review fix (re-graded Important): nếu evals.run.compare_reports trả cấu trúc không có
+    khóa `delta`, fallback về cấu trúc `{baseline, current, delta}` chuẩn cho EvalDashboard."""
+    import evals.run as evals_run
+
+    monkeypatch.setattr(
+        evals_run,
+        "compare_reports",
+        lambda b, c: {"overall": {"pass_rate": 0.1}, "by_uc": {"uc01": {"pass_rate": 0.1}}},
+        raising=False,
+    )
+    base = {
+        "summary": {"pass_rate": 0.8},
+        "by_uc": {"uc01": {"summary": {"pass_rate": 0.8}}},
+    }
+    curr = {
+        "summary": {"pass_rate": 1.0},
+        "by_uc": {"uc01": {"summary": {"pass_rate": 1.0}}},
+    }
+    reg = main._compare_eval_reports(base, curr)
+    assert isinstance(reg["overall"]["pass_rate"], dict)
+    assert reg["overall"]["pass_rate"]["delta"] == pytest.approx(0.2)
+    assert reg["by_uc"]["uc01"]["pass_rate"]["delta"] == pytest.approx(0.2)
+
+

@@ -329,11 +329,15 @@ def _extract_citations_from_events(
     return []
 
 
+def _norm_ws(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
 def trace_citation_lineage(
     events: Sequence[dict[str, Any]],
     citations: Sequence[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Tra ngược từng trích dẫn [n] về chunk nguồn và lời gọi tool (`kb_search` / `kb_ingest`).
+    """Tra ngược trích dẫn [n] về chunk nguồn và lời gọi tool (kb_search/kb_ingest/fetch_url).
 
     Quét trên toàn bộ lịch sử `tool_call` của run để giữ nguyên mạch truy xuất ngay cả khi
     bài viết trải qua nhiều vòng `revise_uc03` (Luật cứng 9 & mục 4.4).
@@ -341,6 +345,7 @@ def trace_citation_lineage(
     kb_search_by_chunk: dict[str, dict[str, Any]] = {}
     kb_search_by_url: dict[str, dict[str, Any]] = {}
     kb_ingest_by_url: dict[str, dict[str, Any]] = {}
+    fetch_url_by_url: dict[str, list[dict[str, Any]]] = {}
 
     for e in events:
         if e.get("event") != "tool_call" or e.get("ok") is False:
@@ -360,9 +365,20 @@ def trace_citation_lineage(
                 if url and url not in kb_search_by_url:
                     kb_search_by_url[url] = e
         elif name == "kb_ingest":
+            chunks_n = int(data.get("chunks") or 0)
+            susp_n = int(data.get("suspicious") or 0)
+            is_dup = bool(data.get("duplicate"))
+            # Bỏ qua trang bẫy (toàn bộ chunk suspicious) hoặc trang không nạp được chunk nào
+            if (chunks_n > 0 and susp_n >= chunks_n) or (chunks_n == 0 and not is_dup):
+                continue
             url = str(data.get("url") or args.get("url") or "").strip()
             if url and url not in kb_ingest_by_url:
                 kb_ingest_by_url[url] = e
+        elif name == "fetch_url":
+            for candidate_url in (data.get("url"), data.get("final_url"), args.get("url")):
+                u = str(candidate_url or "").strip()
+                if u:
+                    fetch_url_by_url.setdefault(u, []).append(e)
 
     if citations is not None:
         fallback_md = ""
@@ -384,10 +400,18 @@ def trace_citation_lineage(
         matched: dict[str, Any] | None = None
         if chunk_id:
             matched = kb_search_by_chunk.get(chunk_id)
-            if matched is None and url:
+            if matched is None and url and url not in kb_search_by_url:
                 matched = kb_ingest_by_url.get(url)
         elif url:
             matched = kb_search_by_url.get(url) or kb_ingest_by_url.get(url)
+            if matched is None and url in fetch_url_by_url:
+                q_norm = _norm_ws(quote)
+                for fe in fetch_url_by_url[url]:
+                    fdata = fe.get("data") if isinstance(fe.get("data"), dict) else {}
+                    ftext = str(fdata.get("text") or "")
+                    if not q_norm or not ftext or q_norm in _norm_ws(ftext):
+                        matched = fe
+                        break
 
         sentence = _find_sentence_for_citation(source_text, n)
         if (

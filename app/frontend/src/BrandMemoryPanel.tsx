@@ -40,6 +40,14 @@ function formatDate(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString('vi-VN')
 }
 
+function remainingTtlDays(expiresAt: string | null): number {
+  if (!expiresAt) return 90
+  const expMs = new Date(expiresAt).getTime()
+  if (Number.isNaN(expMs)) return 90
+  const diffDays = Math.ceil((expMs - Date.now()) / 86_400_000)
+  return Math.min(365, Math.max(1, diffDays))
+}
+
 export function BrandMemoryPanel({ refreshKey = 0 }: { refreshKey?: number }) {
   const [items, setItems] = useState<BrandMemoryItem[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -54,7 +62,7 @@ export function BrandMemoryPanel({ refreshKey = 0 }: { refreshKey?: number }) {
   const [category, setCategory] = useState<MemoryCategory>('forbidden_term')
   const [keyText, setKeyText] = useState('')
   const [valueText, setValueText] = useState('')
-  const [ttlDays, setTtlDays] = useState(90)
+  const [ttlInput, setTtlInput] = useState('90')
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
 
@@ -86,7 +94,7 @@ export function BrandMemoryPanel({ refreshKey = 0 }: { refreshKey?: number }) {
     setCategory('forbidden_term')
     setKeyText('')
     setValueText('')
-    setTtlDays(90)
+    setTtlInput('90')
     setError(null)
     setNotice(null)
     setFormOpen(true)
@@ -97,7 +105,7 @@ export function BrandMemoryPanel({ refreshKey = 0 }: { refreshKey?: number }) {
     setCategory(item.category)
     setKeyText(item.key)
     setValueText(item.value)
-    setTtlDays(90)
+    setTtlInput(String(remainingTtlDays(item.expires_at)))
     setError(null)
     setNotice(null)
     setFormOpen(true)
@@ -114,19 +122,22 @@ export function BrandMemoryPanel({ refreshKey = 0 }: { refreshKey?: number }) {
     setError(null)
     setNotice(null)
     setSaving(true)
+    const parsedTtl = Number.parseInt(ttlInput.trim(), 10)
+    const resolvedTtl =
+      Number.isFinite(parsedTtl) && parsedTtl >= 1 && parsedTtl <= 365 ? parsedTtl : 90
     try {
       const payload = {
         category,
         key: keyText.trim(),
         value: valueText.trim(),
-        ttl_days: ttlDays,
+        ttl_days: resolvedTtl,
       }
       if (editingId) {
         await updateBrandMemory(editingId, payload)
         setNotice(`Đã cập nhật mục bộ nhớ "${payload.key}".`)
       } else {
         await createBrandMemory(payload)
-        setNotice(`Đã lưu mục bộ nhớ "${payload.key}" (TTL ${ttlDays} ngày).`)
+        setNotice(`Đã lưu mục bộ nhớ "${payload.key}" (TTL ${resolvedTtl} ngày).`)
       }
       setFormOpen(false)
       setEditingId(null)
@@ -261,8 +272,8 @@ export function BrandMemoryPanel({ refreshKey = 0 }: { refreshKey?: number }) {
                 type="number"
                 min={1}
                 max={365}
-                value={ttlDays}
-                onChange={(e) => setTtlDays(Number(e.target.value) || 90)}
+                value={ttlInput}
+                onChange={(e) => setTtlInput(e.target.value)}
               />
             </div>
           </div>
