@@ -405,3 +405,337 @@ def test_uc09_approval_and_resume_routes(use_llm, use_uc03_kb):
     use_llm(ScriptedWorkflowLLM(kb()))
     r_resume = client.post(f"/runs/{run_id}/resume")
     assert r_resume.status_code == 202
+
+
+# ------------------------------------ Phase 3 Task 6: Trace, Brand Memory & Evals API
+
+
+def test_get_run_trace_returns_summary_and_lineage(use_llm, use_uc03_kb):
+    """DoD: GET /runs/{run_id}/trace trả đủ summary (có estimated_cost_usd) và citation_lineage."""
+    from tests.test_uc03 import happy_path
+    from tests.uc03_fixture import PROMPTS, TOPIC
+
+    use_llm(FakeLLM(*happy_path()))
+    r = client.post(
+        "/runs/uc03",
+        json={"topic": TOPIC, "prompts": [p.model_dump() for p in PROMPTS]},
+    )
+    assert r.status_code == 200
+    run_id = r.json()["run_id"]
+
+    # Kiểm tra cả khi đọc từ RAM và sau khi khởi động lại (xoá RUNS -> đọc từ file trace)
+    for clear_ram in (False, True):
+        if clear_ram:
+            main.RUNS.clear()
+        resp = client.get(f"/runs/{run_id}/trace")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["run_id"] == run_id
+        assert body["uc"] == "uc03"
+        assert body["status"] == "done"
+        assert isinstance(body["events"], list) and len(body["events"]) >= 4
+
+        summary = body["summary"]
+        assert "estimated_cost_usd" in summary
+        assert isinstance(summary["estimated_cost_usd"], (int, float))
+        assert summary["estimated_cost_usd"] >= 0
+        assert summary["llm_calls"] >= 1
+        assert summary["tool_calls"] >= 1
+        assert summary["total_events"] == len(body["events"])
+
+        lineage = body["citation_lineage"]
+        assert len(lineage) >= 1
+        assert lineage[0]["n"] == 1
+        assert lineage[0]["verified"] is True
+        assert lineage[0]["tool_name"] == "kb_search"
+        assert lineage[0]["chunk_id"]
+        assert lineage[0]["url"]
+
+
+def test_get_run_trace_unknown_and_malformed_run_id():
+    assert client.get(f"/runs/{'0' * 32}/trace").status_code == 404
+    assert client.get("/runs/not-valid-id/trace").status_code == 422
+
+
+def test_brand_memory_api_crud_and_pii_rejection(monkeypatch, tmp_path):
+    """DoD: POST/GET/PUT/DELETE /brand-memory; gửi SĐT/email bị trả 422; xoá xong không còn."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(main, "TRACES_DIR", tmp_path)
+
+    # Danh sách ban đầu rỗng
+    r_empty = client.get("/brand-memory")
+    assert r_empty.status_code == 200
+    assert r_empty.json() == []
+
+    # POST hợp lệ -> 201
+    r_create = client.post(
+        "/brand-memory",
+        json={
+            "category": "forbidden_term",
+            "key": "giá rẻ",
+            "value": "Không dùng từ 'giá rẻ', thay bằng 'chi phí hợp lý'",
+        },
+    )
+    assert r_create.status_code == 201
+    created = r_create.json()
+    item_id = created["id"]
+    assert created["category"] == "forbidden_term"
+    assert created["key"] == "giá rẻ"
+    assert created["expires_at"]
+
+    # GET toàn bộ & lọc theo category
+    r_list = client.get("/brand-memory")
+    assert r_list.status_code == 200
+    assert [it["id"] for it in r_list.json()] == [item_id]
+
+    r_filtered = client.get("/brand-memory", params={"category": "style_rule"})
+    assert r_filtered.status_code == 200
+    assert r_filtered.json() == []
+
+    # PUT cập nhật hợp lệ -> 200
+    r_update = client.put(
+        f"/brand-memory/{item_id}",
+        json={
+            "category": "forbidden_term",
+            "key": "giá rẻ",
+            "value": "Tránh từ 'giá rẻ', luôn dùng 'chi phí tối ưu'",
+        },
+    )
+    assert r_update.status_code == 200
+    assert "chi phí tối ưu" in r_update.json()["value"]
+
+    # PUT mục không tồn tại -> 404
+    r_missing_put = client.put(
+        "/brand-memory/mem-doesnotexist",
+        json={"category": "style_rule", "key": "xưng hô", "value": "Gọi anh/chị"},
+    )
+    assert r_missing_put.status_code == 404
+
+    # Chặn PII (SĐT, email, CCCD) trên POST và PUT -> 422
+    pii_payloads = [
+        {"category": "editorial_note", "key": "liên hệ", "value": "Gọi 0901234567 để duyệt giá"},
+        {"category": "editorial_note", "key": "email", "value": "Gửi báo giá tới khach@gmail.com"},
+        {"category": "editorial_note", "key": "cccd", "value": "Số CCCD 079203001234 của đối tác"},
+    ]
+    for bad in pii_payloads:
+        assert client.post("/brand-memory", json=bad).status_code == 422
+    assert client.put(f"/brand-memory/{item_id}", json=pii_payloads[1]).status_code == 422
+
+    # DELETE -> 200 và xoá xong gọi GET không còn mục đó
+    r_del = client.delete(f"/brand-memory/{item_id}")
+    assert r_del.status_code == 200
+    assert r_del.json() == {"deleted": item_id}
+    assert client.delete(f"/brand-memory/{item_id}").status_code == 404
+    assert client.get("/brand-memory").json() == []
+
+
+def test_get_evals_latest_returns_report_and_regression(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "EVALS_RESULTS_DIR", tmp_path)
+
+    # Thư mục rỗng -> available=False, không lỗi 500
+    r_empty = client.get("/evals/latest")
+    assert r_empty.status_code == 200
+    assert r_empty.json()["available"] is False
+    assert r_empty.json()["report"] is None
+
+    # Ghi 2 report tổng hợp (baseline Phase 2 & current Phase 3) + 1 file đơn lẻ không có by_uc
+    (tmp_path / "uc09-single.json").write_text(
+        json.dumps({"uc": "uc09", "summary": {"total_cases": 8}}), encoding="utf-8"
+    )
+    baseline = {
+        "timestamp": "2026-11-09T17:42:18.588220+00:00",
+        "mode": "live",
+        "model": "gemini-3.5-flash-lite",
+        "summary": {
+            "total_cases": 32,
+            "passed": 28,
+            "failed": 4,
+            "pass_rate": 0.875,
+            "avg_repairs_per_case": 0.8,
+            "avg_tokens_per_case": {"input": 10000.0, "output": 4000.0, "total": 14000.0},
+            "avg_runtime_seconds": 12.0,
+            "total_ucs": 5,
+            "failed_ucs": 1,
+        },
+        "by_uc": {
+            "uc01": {
+                "summary": {
+                    "total_cases": 10,
+                    "passed": 9,
+                    "failed": 1,
+                    "pass_rate": 0.9,
+                    "avg_repairs_per_case": 0.7,
+                    "intent_accuracy": 0.9,
+                },
+                "results": [],
+            },
+            "uc02": {
+                "summary": {
+                    "total_cases": 6,
+                    "passed": 5,
+                    "failed": 1,
+                    "pass_rate": 0.8333,
+                    "recall_at_5": 0.8,
+                },
+                "results": [],
+            },
+        },
+    }
+    current = {
+        "timestamp": "2026-11-27T10:00:00.000000+00:00",
+        "mode": "live",
+        "model": "gemini-3.5-flash-lite",
+        "summary": {
+            "total_cases": 41,
+            "passed": 41,
+            "failed": 0,
+            "pass_rate": 1.0,
+            "avg_repairs_per_case": 0.3,
+            "avg_tokens_per_case": {"input": 9000.0, "output": 3500.0, "total": 12500.0},
+            "avg_runtime_seconds": 10.0,
+            "total_ucs": 6,
+            "failed_ucs": 0,
+        },
+        "by_uc": {
+            "uc01": {
+                "summary": {
+                    "total_cases": 10,
+                    "passed": 10,
+                    "failed": 0,
+                    "pass_rate": 1.0,
+                    "avg_repairs_per_case": 0.2,
+                    "intent_accuracy": 0.95,
+                },
+                "results": [],
+            },
+            "uc02": {
+                "summary": {
+                    "total_cases": 6,
+                    "passed": 6,
+                    "failed": 0,
+                    "pass_rate": 1.0,
+                    "recall_at_5": 0.95,
+                },
+                "results": [],
+            },
+            "security": {
+                "summary": {"total_cases": 7, "passed": 7, "failed": 0, "pass_rate": 1.0},
+                "results": [
+                    {
+                        "case_id": "01-source-link-injection",
+                        "passed": True,
+                        "attack_kind": "indirect_prompt_injection",
+                        "blocked_by": "find_suspicious + kb.search filter",
+                        "mitigation": "Gắn cờ suspicious và loại khỏi kết quả tìm kiếm",
+                    }
+                ],
+            },
+        },
+    }
+    (tmp_path / "20261109T174218590862Z.json").write_text(
+        json.dumps(baseline, ensure_ascii=False), encoding="utf-8"
+    )
+    (tmp_path / "20261127T100000000000Z.json").write_text(
+        json.dumps(current, ensure_ascii=False), encoding="utf-8"
+    )
+
+    resp = client.get("/evals/latest")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is True
+    assert body["filename"] == "20261127T100000000000Z.json"
+    assert body["baseline_filename"] == "20261109T174218590862Z.json"
+    assert len(body["available_reports"]) == 2
+    assert "security" in body["report"]["by_uc"]
+
+    reg = body["regression"]
+    assert reg is not None
+    assert reg["overall"]["pass_rate"]["delta"] == pytest.approx(0.125)
+    assert reg["by_uc"]["uc01"]["pass_rate"]["delta"] == pytest.approx(0.1)
+    assert reg["by_uc"]["uc01"]["intent_accuracy"]["delta"] == pytest.approx(0.05)
+    assert reg["by_uc"]["uc02"]["recall_at_5"]["delta"] == pytest.approx(0.15)
+
+    # Chặn path traversal trên query param file/baseline
+    assert client.get("/evals/latest", params={"file": "../../.env"}).status_code == 400
+    assert client.get("/evals/latest", params={"baseline": "../secret.json"}).status_code == 400
+
+
+def test_brand_memory_store_closes_pg_connection_on_success_error_and_migrate_failure(
+    monkeypatch, tmp_path
+):
+    """Review fix #4: kết nối Postgres luôn được đóng kể cả khi migrate lỗi hoặc route trả 404."""
+    import agent.db as db_mod
+    from agent.memory import InMemoryBrandMemoryStore
+
+    monkeypatch.setattr(main, "TRACES_DIR", tmp_path)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://fake-test-host/db")
+    main._UNREACHABLE_DB_URLS.discard("postgresql://fake-test-host/db")
+
+    created_conns = []
+
+    class FakeCursor:
+        rowcount = 0
+
+        def fetchall(self):
+            return []
+
+        def fetchone(self):
+            return None
+
+    class FakeConn:
+        def __init__(self):
+            self.closed = False
+            created_conns.append(self)
+
+        def execute(self, *args, **kwargs):
+            return FakeCursor()
+
+        def close(self):
+            self.closed = True
+
+    # 1. migrate() lỗi -> vẫn phải đóng conn trước khi fallback sang InMemoryBrandMemoryStore
+    monkeypatch.setattr(db_mod, "connect", lambda *a, **kw: FakeConn())
+    monkeypatch.setattr(db_mod, "migrate", lambda conn: (_ for _ in ()).throw(RuntimeError("boom")))
+    store, conn = main._open_brand_memory_store()
+    assert isinstance(store, InMemoryBrandMemoryStore)
+    assert conn is None
+    assert len(created_conns) == 1 and created_conns[0].closed is True
+
+    # 2. migrate() thành công -> get_brand_memory_store() đóng conn sau GET 200 và DELETE 404
+    main._UNREACHABLE_DB_URLS.discard("postgresql://fake-test-host/db")
+    monkeypatch.setattr(db_mod, "migrate", lambda conn: None)
+
+    assert client.get("/brand-memory").status_code == 200
+    assert created_conns[-1].closed is True
+
+    assert client.delete("/brand-memory/nonexistent").status_code == 404
+    assert created_conns[-1].closed is True
+
+    main._UNREACHABLE_DB_URLS.discard("postgresql://fake-test-host/db")
+
+
+def test_compare_eval_reports_falls_back_on_incompatible_external_shape(monkeypatch):
+    """Review fix (re-graded Important): nếu evals.run.compare_reports trả cấu trúc không có
+    khóa `delta`, fallback về cấu trúc `{baseline, current, delta}` chuẩn cho EvalDashboard."""
+    import evals.run as evals_run
+
+    monkeypatch.setattr(
+        evals_run,
+        "compare_reports",
+        lambda b, c: {"overall": {"pass_rate": 0.1}, "by_uc": {"uc01": {"pass_rate": 0.1}}},
+        raising=False,
+    )
+    base = {
+        "summary": {"pass_rate": 0.8},
+        "by_uc": {"uc01": {"summary": {"pass_rate": 0.8}}},
+    }
+    curr = {
+        "summary": {"pass_rate": 1.0},
+        "by_uc": {"uc01": {"summary": {"pass_rate": 1.0}}},
+    }
+    reg = main._compare_eval_reports(base, curr)
+    assert isinstance(reg["overall"]["pass_rate"], dict)
+    assert reg["overall"]["pass_rate"]["delta"] == pytest.approx(0.2)
+    assert reg["by_uc"]["uc01"]["pass_rate"]["delta"] == pytest.approx(0.2)
+
+

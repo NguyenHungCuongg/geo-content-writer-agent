@@ -78,7 +78,7 @@ Trạng thái: `⬜ Chưa làm` · `🟨 Đang làm` · `✅ Xong` · `⛔ Bị 
 | 3 | UC-03: guardrails tuân thủ (chống bôi nhọ, chữ ẩn) & nối bộ nhớ | [#48](https://github.com/se373agenticengineering/nhom-08/issues/48) | @gooderday1805 | 0, 2 (interface) | 27/11 | ⬜ | |
 | 4 | UC-02: chống prompt/skill injection nâng cao (`check_skill_safety`) & tối ưu RAG | [#49](https://github.com/se373agenticengineering/nhom-08/issues/49) | @senkochi | 0 | 27/11 | ✅ | [#56](https://github.com/se373agenticengineering/nhom-08/pull/56) |
 | 5 | Eval an toàn (7 case tấn công mục 4.3), chi phí token & `--compare` regression | [#50](https://github.com/se373agenticengineering/nhom-08/issues/50) | @hoangpham1006 | 1-4 (interface) | 29/11 | ⬜ | |
-| 6 | App & Observability: trình xem trace, tra ngược trích dẫn, UI bộ nhớ & eval | [#51](https://github.com/se373agenticengineering/nhom-08/issues/51) | @NguyenHungCuongg | 1, 2, 5 (interface) | 30/11 | ⬜ | |
+| 6 | App & Observability: trình xem trace, tra ngược trích dẫn, UI bộ nhớ & eval | [#51](https://github.com/se373agenticengineering/nhom-08/issues/51) | @NguyenHungCuongg | 1, 2, 5 (interface) | 30/11 | ✅ | |
 | 7 | Chạy Regression Eval Live (Phase 2 vs Phase 3) & cập nhật `traces/samples/` | [#52](https://github.com/se373agenticengineering/nhom-08/issues/52) | @hoangpham1006 (cùng nhóm) | 1-6 | 02/12 | ⬜ | |
 | 8 | Báo cáo kỹ thuật (`docs/report.md`), sơ đồ 12 lớp harness, bảng failure mode | [#53](https://github.com/se373agenticengineering/nhom-08/issues/53) | Cả nhóm | 7 | 04/12 | ⬜ | |
 | 9 | Checklist tự động Vòng 1 (HR-01..07), video demo ≤ 15 phút, tag `phase-3` | [#54](https://github.com/se373agenticengineering/nhom-08/issues/54) | Cả nhóm (@NguyenHungCuongg) | 1-8 | 06/12 | ⬜ | |
@@ -279,10 +279,10 @@ Không tiêu chí riêng lẻ nào nói thẳng các điểm dưới đây, như
   - `EvalDashboard.tsx`: tab hiển thị kết quả tập eval (5 UC + 7 case tấn công) và bảng so sánh Regression (Phase 2 vs Phase 3).
 
 **Definition of Done**
-- [ ] `test_trace_citation_lineage_links_sentence_to_tool_call`: kể cả khi bài trải qua `revise_uc03`, mọi citation `[n]` đều tra ngược được về sự kiện `tool_call` `kb_search` đã lấy chunk đó (`verified=True`) (Lỗi dễ bị bỏ sót số 5).
-- [ ] `test_brand_memory_api_crud_and_pii_rejection`: gọi `POST /brand-memory`, `GET /brand-memory`, `PUT /brand-memory/{id}`, `DELETE /brand-memory/{id}`; gửi SĐT/email bị trả 422; xoá xong gọi `GET` không còn mục đó.
-- [ ] `test_get_run_trace_returns_summary_and_lineage`: `GET /runs/{run_id}/trace` trả đủ `summary` (có `estimated_cost_usd`) và `citation_lineage`.
-- [ ] `npm run lint` và `npm run build` trong `app/frontend` xanh.
+- [x] `test_trace_citation_lineage_links_sentence_to_tool_call`: kể cả khi bài trải qua `revise_uc03`, mọi citation `[n]` đều tra ngược được về sự kiện `tool_call` `kb_search` đã lấy chunk đó (`verified=True`) (Lỗi dễ bị bỏ sót số 5).
+- [x] `test_brand_memory_api_crud_and_pii_rejection`: gọi `POST /brand-memory`, `GET /brand-memory`, `PUT /brand-memory/{id}`, `DELETE /brand-memory/{id}`; gửi SĐT/email bị trả 422; xoá xong gọi `GET` không còn mục đó.
+- [x] `test_get_run_trace_returns_summary_and_lineage`: `GET /runs/{run_id}/trace` trả đủ `summary` (có `estimated_cost_usd`) và `citation_lineage`.
+- [x] `npm run lint` và `npm run build` trong `app/frontend` xanh.
 
 ## Task 7: Chạy Regression Evaluation Live (Lần 1 vs Lần 2) & cập nhật `traces/samples/`
 

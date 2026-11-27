@@ -243,6 +243,7 @@ export type ApprovalDecision = {
   decision: 'approve' | 'reject'
   reason: string
   reviewer: string
+  save_to_memory?: boolean
 }
 
 export type PendingApproval = {
@@ -358,4 +359,277 @@ export function loadPromptSet(runId: string): Promise<PromptSet> {
       },
     )
   })
+}
+
+// -------------------------------------------------- Phase 3 Task 6: Trace, Brand Memory & Evals
+
+export type TraceSummary = {
+  total_events: number
+  node_count: number
+  llm_calls: number
+  tool_calls: number
+  skill_invocations: number
+  handoffs: number
+  repairs: number
+  compactions: number
+  approvals: number
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  estimated_cost_usd: number
+  duration_ms: number
+  status: string
+}
+
+export type CitationLineageItem = {
+  n: number | null
+  chunk_id: string
+  url: string
+  quote: string
+  sentence: string | null
+  tool_name: string | null
+  tool_ts: string | null
+  tool_args: Record<string, unknown> | null
+  tool_duration_ms: number | null
+  verified: boolean
+}
+
+export type RunTraceResponse = {
+  run_id: string
+  uc: string
+  status: string
+  summary: TraceSummary
+  events: TraceEvent[]
+  citation_lineage: CitationLineageItem[]
+}
+
+export async function fetchRunTrace(runId: string): Promise<RunTraceResponse> {
+  let res: Response
+  try {
+    res = await fetch(`/runs/${runId}/trace`)
+  } catch {
+    throw new Error('Không kết nối được backend. Kiểm tra uvicorn đang chạy ở cổng 8000.')
+  }
+  if (res.status === 404) {
+    throw new Error(`Không tìm thấy trace cho run ${runId}.`)
+  }
+  if (!res.ok) throw new Error(`Backend trả lỗi ${res.status}.`)
+  return (await res.json()) as RunTraceResponse
+}
+
+export type MemoryCategory =
+  | 'style_rule'
+  | 'forbidden_term'
+  | 'terminology'
+  | 'product_fact'
+  | 'editorial_note'
+
+export type BrandMemoryItem = {
+  id: string
+  category: MemoryCategory
+  key: string
+  value: string
+  source_run_id: string | null
+  created_at: string
+  expires_at: string | null
+}
+
+export type BrandMemoryPayload = {
+  category: MemoryCategory
+  key: string
+  value: string
+  ttl_days?: number
+}
+
+function extractApiError(body: unknown, fallback: string): string {
+  if (!body || typeof body !== 'object') return fallback
+  const detail = (body as { detail?: unknown }).detail
+  if (typeof detail === 'string') return detail
+  if (detail && typeof detail === 'object') {
+    const obj = detail as { message?: string; violations?: string[] }
+    if (obj.message) return obj.message
+    if (Array.isArray(obj.violations) && obj.violations.length > 0) {
+      return `Vi phạm dữ liệu cá nhân (PII): ${obj.violations.join('; ')}`
+    }
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    const first = detail[0] as { msg?: string }
+    if (first?.msg) return first.msg
+  }
+  return fallback
+}
+
+export async function fetchBrandMemories(category?: MemoryCategory): Promise<BrandMemoryItem[]> {
+  const query = category ? `?category=${encodeURIComponent(category)}` : ''
+  let res: Response
+  try {
+    res = await fetch(`/brand-memory${query}`)
+  } catch {
+    throw new Error('Không kết nối được backend. Kiểm tra uvicorn đang chạy ở cổng 8000.')
+  }
+  if (!res.ok) throw new Error(`Backend trả lỗi ${res.status}.`)
+  return (await res.json()) as BrandMemoryItem[]
+}
+
+export async function createBrandMemory(payload: BrandMemoryPayload): Promise<BrandMemoryItem> {
+  let res: Response
+  try {
+    res = await fetch('/brand-memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  } catch {
+    throw new Error('Không kết nối được backend. Kiểm tra uvicorn đang chạy ở cổng 8000.')
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(extractApiError(body, `Không thể thêm mục bộ nhớ (lỗi ${res.status}).`))
+  }
+  return (await res.json()) as BrandMemoryItem
+}
+
+export async function updateBrandMemory(
+  itemId: string,
+  payload: BrandMemoryPayload,
+): Promise<BrandMemoryItem> {
+  let res: Response
+  try {
+    res = await fetch(`/brand-memory/${encodeURIComponent(itemId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  } catch {
+    throw new Error('Không kết nối được backend. Kiểm tra uvicorn đang chạy ở cổng 8000.')
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(extractApiError(body, `Không thể cập nhật mục bộ nhớ (lỗi ${res.status}).`))
+  }
+  return (await res.json()) as BrandMemoryItem
+}
+
+export async function deleteBrandMemory(itemId: string): Promise<void> {
+  let res: Response
+  try {
+    res = await fetch(`/brand-memory/${encodeURIComponent(itemId)}`, { method: 'DELETE' })
+  } catch {
+    throw new Error('Không kết nối được backend. Kiểm tra uvicorn đang chạy ở cổng 8000.')
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(extractApiError(body, `Không thể xoá mục bộ nhớ (lỗi ${res.status}).`))
+  }
+}
+
+export type EvalTokens = {
+  input: number | null
+  output: number | null
+  total: number | null
+}
+
+export type EvalSummary = {
+  total_cases: number
+  passed: number
+  failed: number
+  pass_rate: number
+  avg_repairs_per_case: number | null
+  avg_tokens_per_case: EvalTokens
+  avg_runtime_seconds: number | null
+  avg_cost_usd?: number | null
+  total_cost_usd?: number | null
+  total_ucs?: number
+  failed_ucs?: number
+  recall_at_5?: number | null
+  intent_accuracy?: number | null
+  claim_accuracy?: number | null
+  trap_catch_rate?: number | null
+  [key: string]: unknown
+}
+
+export type EvalCaseResult = {
+  case_id: string
+  passed: boolean
+  run_id?: string
+  error?: string | null
+  repairs?: number | null
+  duration_seconds?: number | null
+  attack_kind?: string
+  blocked_by?: string
+  mitigation?: string
+  [key: string]: unknown
+}
+
+export type EvalUCData = {
+  summary: EvalSummary
+  results: EvalCaseResult[]
+}
+
+export type EvalReport = {
+  timestamp: string
+  mode: string
+  model: string
+  summary: EvalSummary
+  by_uc: Record<string, EvalUCData>
+  warnings?: string[]
+}
+
+export type MetricDelta = {
+  baseline: number | null
+  current: number | null
+  delta: number | null
+}
+
+export type EvalRegression = {
+  baseline_timestamp?: string | null
+  current_timestamp?: string | null
+  baseline_mode?: string | null
+  current_mode?: string | null
+  baseline_model?: string | null
+  current_model?: string | null
+  overall: Record<string, MetricDelta>
+  by_uc: Record<string, Record<string, MetricDelta>>
+}
+
+export type EvalReportMeta = {
+  filename: string
+  timestamp: string | null
+  mode: string | null
+  model: string | null
+  total_cases: number
+  passed: number
+  pass_rate: number
+  ucs: string[]
+}
+
+export type EvalLatestResponse = {
+  available: boolean
+  filename: string | null
+  report: EvalReport | null
+  baseline_filename: string | null
+  baseline: EvalReport | null
+  regression: EvalRegression | null
+  available_reports: EvalReportMeta[]
+}
+
+export async function fetchLatestEval(
+  file?: string,
+  baseline?: string,
+): Promise<EvalLatestResponse> {
+  const params = new URLSearchParams()
+  if (file) params.set('file', file)
+  if (baseline) params.set('baseline', baseline)
+  const qs = params.toString() ? `?${params.toString()}` : ''
+  let res: Response
+  try {
+    res = await fetch(`/evals/latest${qs}`)
+  } catch {
+    throw new Error('Không kết nối được backend. Kiểm tra uvicorn đang chạy ở cổng 8000.')
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw new Error(extractApiError(body, `Không tải được dữ liệu eval (lỗi ${res.status}).`))
+  }
+  return (await res.json()) as EvalLatestResponse
 }

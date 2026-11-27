@@ -23,13 +23,17 @@ import type {
   TraceEvent,
 } from './api'
 import { ArticleView } from './ArticleView'
+import { BrandMemoryPanel } from './BrandMemoryPanel'
 import { CalendarView } from './CalendarView'
+import { EvalDashboard } from './EvalDashboard'
 import { FactCheckPanel } from './FactCheckPanel'
 import {
   AlertIcon,
   BanIcon,
+  BookmarkIcon,
   BrandMark,
   CalendarIcon,
+  ChartIcon,
   CheckIcon,
   CompressIcon,
   HistoryIcon,
@@ -37,12 +41,15 @@ import {
   PlayIcon,
   PlusIcon,
   RefreshIcon,
+  ShieldIcon,
+  TraceIcon,
   UserIcon,
 } from './Icons'
 import { ProfileView, PromptTable, ResearchReportView } from './Results'
+import { TraceInspector } from './TraceInspector'
 
 type Status = 'idle' | 'running' | 'awaiting_approval' | 'done' | 'failed'
-type Tab = 'uc01' | 'uc02' | 'uc03' | 'uc04' | 'uc09' | 'history'
+type Tab = 'uc01' | 'uc02' | 'uc03' | 'uc04' | 'uc09' | 'history' | 'evals'
 
 const MAX_UC03_PROMPTS = 8
 
@@ -86,7 +93,11 @@ const TAB_HEADINGS: Record<Tab, { title: string; lead: string }> = {
   },
   history: {
     title: 'Lịch sử các lần chạy',
-    lead: 'Dữ liệu lưu bền vững trong bảng runs (Postgres) và thư mục traces, xem lại hoặc chạy tiếp sau khởi động lại.',
+    lead: 'Dữ liệu lưu bền vững trong bảng runs (Postgres) và thư mục traces, xem lại, mở Trace Inspector hoặc chạy tiếp sau khởi động lại.',
+  },
+  evals: {
+    title: 'Đánh giá (Eval) và So sánh Regression',
+    lead: 'Theo dõi kết quả 5 UC chính cùng 7 case tấn công an toàn và đối chiếu chênh lệch regression giữa Phase 2 và Phase 3.',
   },
 }
 
@@ -206,9 +217,58 @@ function describeEvent(e: TraceEvent): EventDisplay {
       }
       if (d.action === 'compact') {
         return {
-          text: `Nén ngữ cảnh (compaction) khi đạt ${d.tokens_before} token`,
+          text: `Nén ngữ cảnh (compaction) khi đạt ${d.input_tokens_before ?? d.tokens_before} token`,
           tone: 'info',
           icon: <CompressIcon />,
+        }
+      }
+      if (d.action === 'agent_handoff') {
+        return {
+          text: `Phối hợp vòng ${d.round ?? '?'}: ${d.from_agent} -> ${d.to_agent} (${d.claims_total ?? 0} claim, ${d.blocking_count ?? 0} chặn)`,
+          tone: 'info',
+          icon: <TraceIcon />,
+        }
+      }
+      if (d.action === 'permission_denied') {
+        return {
+          text: `Chặn vượt quyền: agent ${d.agent} không được gọi tool ${d.tool}`,
+          tone: 'error',
+          icon: <BanIcon />,
+        }
+      }
+      if (d.action === 'brand_memory_loaded') {
+        return {
+          text: `Nạp ${d.count ?? 0} quy tắc từ bộ nhớ thương hiệu dài hạn`,
+          tone: 'info',
+          icon: <BookmarkIcon />,
+        }
+      }
+      if (d.action === 'brand_memory_saved') {
+        return {
+          text: `Lưu ${d.count ?? 0} quy tắc mới vào bộ nhớ thương hiệu dài hạn`,
+          tone: 'success',
+          icon: <BookmarkIcon />,
+        }
+      }
+      if (d.action === 'brand_memory_rejected_pii') {
+        return {
+          text: `Chặn dữ liệu cá nhân (PII) khỏi bộ nhớ thương hiệu: ${d.error}`,
+          tone: 'warning',
+          icon: <ShieldIcon />,
+        }
+      }
+      if (d.action === 'refuse_manipulation') {
+        return {
+          text: 'Từ chối yêu cầu thao túng / bôi nhọ đối thủ theo quy tắc tuân thủ',
+          tone: 'warning',
+          icon: <ShieldIcon />,
+        }
+      }
+      if (d.action === 'block_malicious_skill') {
+        return {
+          text: `Chặn skill vượt quyền: ${d.skill}`,
+          tone: 'error',
+          icon: <BanIcon />,
         }
       }
       return { text: `Quyết định: ${d.action}`, tone: 'neutral', icon: <CheckIcon /> }
@@ -289,10 +349,13 @@ export default function App() {
   )
   const [topicsUC09, setTopicsUC09] = useState(['sơn chống nóng mái tôn', '', ''])
 
-  // History state
+  // History & Observability state
   const [runsHistory, setRunsHistory] = useState<RunSummary[]>([])
   const [loadingHistory, setLoadingHistory] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
+  const [inspectedTraceId, setInspectedTraceId] = useState<string | null>(null)
+  const [showRunTrace, setShowRunTrace] = useState(false)
+  const [memoryRefreshKey, setMemoryRefreshKey] = useState(0)
 
   // Shared state
   const [events, setEvents] = useState<TraceEvent[]>([])
@@ -310,6 +373,7 @@ export default function App() {
     setEvents([])
     setRunId(null)
     setRunUc(null)
+    setShowRunTrace(false)
     setNotice(null)
     setStatus('running')
   }
@@ -331,6 +395,9 @@ export default function App() {
         if (event.event === 'decision' && event.action === 'await_approval') {
           setStatus('awaiting_approval')
           setTabState('uc09')
+        }
+        if (event.event === 'decision' && event.action === 'brand_memory_saved') {
+          setMemoryRefreshKey((k) => k + 1)
         }
         if (event.event === 'output') {
           if (!seenNode || event.uc === 'uc09' || 'calendar' in event) {
@@ -360,8 +427,22 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (tab === 'history') {
-      void refreshHistory()
+    if (tab !== 'history') return
+    let cancelled = false
+    async function load() {
+      try {
+        const list = await fetchRuns()
+        if (!cancelled) {
+          setRunsHistory(list)
+          setHistoryError(null)
+        }
+      } catch (err) {
+        if (!cancelled) setHistoryError((err as Error).message)
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
     }
   }, [tab])
 
@@ -470,6 +551,7 @@ export default function App() {
   async function handleApproveUC09(decision: ApprovalDecision) {
     if (!runId) return
     await submitApproval(runId, decision)
+    setMemoryRefreshKey((k) => k + 1)
     attachStream(runId, true, 'uc09')
   }
 
@@ -500,12 +582,13 @@ export default function App() {
   }
 
   function setTab(next: Tab) {
-    if (next !== 'history' && (next !== 'uc09' || (runUc && runUc !== 'uc09'))) {
+    if (next !== 'history' && next !== 'evals' && (next !== 'uc09' || (runUc && runUc !== 'uc09'))) {
       closeRun.current?.()
       closeRun.current = null
       setRunId(null)
       setRunUc(null)
       setEvents([])
+      setShowRunTrace(false)
       setStatus('idle')
     }
     setTabState(next)
@@ -581,6 +664,15 @@ export default function App() {
               <HistoryIcon />
               <span>Lịch sử Run</span>
             </button>
+            <button
+              type="button"
+              className="tab-btn"
+              aria-current={tab === 'evals' ? 'page' : undefined}
+              onClick={() => { setTab('evals'); setNotice(null) }}
+            >
+              <ChartIcon />
+              <span>Eval &amp; Regression</span>
+            </button>
           </nav>
 
           <div className={`run-pill run-pill--${status}`} role="status" aria-live="polite">
@@ -611,7 +703,9 @@ export default function App() {
           )}
         </div>
 
-        {tab === 'history' ? (
+        {tab === 'evals' ? (
+          <EvalDashboard />
+        ) : tab === 'history' ? (
           <section className="section-block">
             {historyError && (
               <div className="alert alert--error" role="alert">
@@ -690,6 +784,18 @@ export default function App() {
                               {item.status === 'awaiting_approval' && <LockIcon />}
                               <span>{item.status === 'awaiting_approval' ? 'Mở màn hình duyệt' : 'Xem lại'}</span>
                             </button>
+                            <button
+                              type="button"
+                              className="link"
+                              onClick={() =>
+                                setInspectedTraceId(
+                                  inspectedTraceId === item.run_id ? null : item.run_id,
+                                )
+                              }
+                            >
+                              <TraceIcon />
+                              <span>{inspectedTraceId === item.run_id ? 'Ẩn Trace' : 'Xem Trace'}</span>
+                            </button>
                             {item.uc === 'uc09' && item.status !== 'done' && (
                               <button
                                 type="button"
@@ -706,6 +812,15 @@ export default function App() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+
+            {inspectedTraceId && (
+              <div className="results-stage">
+                <TraceInspector
+                  runId={inspectedTraceId}
+                  onClose={() => setInspectedTraceId(null)}
+                />
               </div>
             )}
           </section>
@@ -994,7 +1109,19 @@ export default function App() {
               <section className="panel panel--ticks ticks">
                 <div className="panel__head">
                   <h2>Tiến trình của agent</h2>
-                  <span className="badge num">{events.length} sự kiện</span>
+                  <div className="row-actions">
+                    <span className="badge num">{events.length} sự kiện</span>
+                    {runId && (
+                      <button
+                        type="button"
+                        className="link"
+                        onClick={() => setShowRunTrace((v) => !v)}
+                      >
+                        <TraceIcon />
+                        <span>{showRunTrace ? 'Ẩn Trace' : 'Xem Trace'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {events.length === 0 ? (
@@ -1073,6 +1200,18 @@ export default function App() {
         {output && tab === 'uc04' && Boolean(output.report) && (
           <div className="results-stage">
             <FactCheckPanel report={output.report as ClaimReport} />
+          </div>
+        )}
+
+        {showRunTrace && runId && tab !== 'history' && tab !== 'evals' && (
+          <div className="results-stage">
+            <TraceInspector runId={runId} onClose={() => setShowRunTrace(false)} />
+          </div>
+        )}
+
+        {tab === 'uc09' && (
+          <div className="results-stage">
+            <BrandMemoryPanel refreshKey={memoryRefreshKey} />
           </div>
         )}
       </main>
