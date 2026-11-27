@@ -999,6 +999,102 @@ mark.cited:focus-visible {
   gap: var(--space-xs);
 }
 
+/* Phase 3 Task 6: Trace Inspector, Brand Memory Panel & Eval Dashboard */
+.trace-inspector__title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.trace-search {
+  width: auto;
+  min-width: 220px;
+}
+
+.trace-events-list {
+  display: grid;
+  gap: var(--space-xs);
+}
+
+.trace-event-card__summary {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-sm);
+  list-style: none;
+}
+
+.trace-event-card__desc {
+  color: var(--color-ink-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.json-block {
+  margin: var(--space-xs) 0 0;
+  padding: var(--space-sm);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+  border: var(--rule-hair) solid var(--color-rule);
+  color: var(--color-ink-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 360px;
+}
+
+.lineage-cell {
+  display: grid;
+  gap: var(--space-2xs);
+  min-width: 0;
+}
+
+.memory-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--space-md);
+}
+
+.brand-memory-panel .row-actions select,
+.eval-dashboard .row-actions select {
+  width: auto;
+  max-width: 100%;
+}
+
+.badge--error {
+  background: var(--color-error-bg);
+  color: var(--color-error);
+  border-color: var(--color-error-border);
+}
+
+.badge--info {
+  background: var(--color-info-bg);
+  color: var(--color-info);
+  border-color: var(--color-info-border);
+}
+
+.badge--warning {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  border-color: var(--color-warning-border);
+}
+
+button.link--danger {
+  color: var(--color-error);
+  text-decoration-color: var(--color-error-border);
+}
+@media (hover: hover) {
+  button.link--danger:hover:not(:disabled) {
+    color: var(--color-error);
+    text-decoration-color: var(--color-error);
+    background: var(--color-error-bg);
+  }
+}
+
 @media (max-width: 88rem) {
   .app-header__in {
     flex-wrap: wrap;
