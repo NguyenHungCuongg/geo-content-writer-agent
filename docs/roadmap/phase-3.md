@@ -73,7 +73,7 @@ Trạng thái: `⬜ Chưa làm` · `🟨 Đang làm` · `✅ Xong` · `⛔ Bị 
 | # | Task | Ticket | Owner | Phụ thuộc | Mục tiêu ngày | Trạng thái | PR / commit |
 |---|---|---|---|---|---|---|---|
 | 0 | Chốt quyết định, roadmap, ticket Phase 3 | [#45](https://github.com/se373agenticengineering/nhom-08/issues/45) | Cả nhóm (@NguyenHungCuongg) | - | 22/11 | ✅ | |
-| 1 | UC-04: bộ 40 claim gán nhãn & Multi-Agent K6 coordination trace | [#46](https://github.com/se373agenticengineering/nhom-08/issues/46) | @LeVong123 | 0 | 27/11 | ⬜ | |
+| 1 | UC-04: bộ 40 claim gán nhãn & Multi-Agent K6 coordination trace | [#46](https://github.com/se373agenticengineering/nhom-08/issues/46) | @LeVong123 | 0 | 27/11 | ✅ | |
 | 2 | UC-09: bộ nhớ thương hiệu dài hạn, lọc PII, 2 tool & 2 eval case | [#47](https://github.com/se373agenticengineering/nhom-08/issues/47) | @NguyenHungCuongg | 0 | 27/11 | ✅ | |
 | 3 | UC-03: guardrails tuân thủ (chống bôi nhọ, chữ ẩn) & nối bộ nhớ | [#48](https://github.com/se373agenticengineering/nhom-08/issues/48) | @gooderday1805 | 0, 2 (interface) | 27/11 | ⬜ | |
 | 4 | UC-02: chống prompt/skill injection nâng cao (`check_skill_safety`) & tối ưu RAG | [#49](https://github.com/se373agenticengineering/nhom-08/issues/49) | @senkochi | 0 | 27/11 | ✅ | [#56](https://github.com/se373agenticengineering/nhom-08/pull/56) |
@@ -157,11 +157,11 @@ Không tiêu chí riêng lẻ nào nói thẳng các điểm dưới đây, như
   - `evaluate_labeled_claims(*, kb: KB | None = None, live: bool = False) -> dict` trong `evals/uc04.py`: trả `{claim_accuracy: float, total_claims: int, correct_claims: int, trap_catch_rate: float, total_traps: int, caught_traps: int, claims_passed: bool}` (đạt khi `claim_accuracy >= 0.85` và `trap_catch_rate >= 0.80` — tiêu chí 2 UC-04). `evals/run.py` tự gọi hàm này khi chạy `uc04` (giống `evaluate_recall` của `uc02`).
 
 **Definition of Done**
-- [ ] `evals/data/labeled_claims.yaml` có đủ 40 khẳng định gán nhãn, ≥ 10 khẳng định bẫy (`is_trap: true`), phủ đủ 3 nhãn `supported`, `contradicted`, `unverifiable`.
-- [ ] `evaluate_labeled_claims` đạt `claim_accuracy >= 0.85` và `trap_catch_rate >= 0.80` cả ở chế độ offline và live.
-- [ ] `test_fact_checker_rejects_unauthorized_tool`: truyền một tool ngoài `{kb_search, web_search, fetch_url}` vào `check_tool_permissions(FACT_CHECKER_ROLE, ...)` → ném `PermissionError` và trace có `action="permission_denied"` (Lỗi dễ bị bỏ sót số 4).
-- [ ] `test_coordination_trace_records_handoffs`: chạy `fact_check_loop` 2 vòng → trace có đủ các sự kiện `decision` với `action="agent_handoff"` theo đúng thứ tự `writer -> fact_checker` và `fact_checker -> writer`.
-- [ ] Panel UC-04 (`FactCheckPanel.tsx`) hiển thị sơ đồ/timeline phối hợp `Writer ↔ Fact-checker` qua các vòng và badge quyền công cụ (`Read-only Verifier`).
+- [x] `evals/data/labeled_claims.yaml` có đủ 40 khẳng định gán nhãn, ≥ 10 khẳng định bẫy (`is_trap: true`), phủ đủ 3 nhãn `supported`, `contradicted`, `unverifiable`.
+- [x] `evaluate_labeled_claims` đạt `claim_accuracy >= 0.85` và `trap_catch_rate >= 0.80` cả ở chế độ offline và live.
+- [x] `test_fact_checker_rejects_unauthorized_tool`: truyền một tool ngoài `{kb_search, web_search, fetch_url}` vào `check_tool_permissions(FACT_CHECKER_ROLE, ...)` → ném `PermissionError` và trace có `action="permission_denied"` (Lỗi dễ bị bỏ sót số 4).
+- [x] `test_coordination_trace_records_handoffs`: chạy `fact_check_loop` 2 vòng → trace có đủ các sự kiện `decision` với `action="agent_handoff"` theo đúng thứ tự `writer -> fact_checker` và `fact_checker -> writer`.
+- [x] Panel UC-04 (`FactCheckPanel.tsx`) hiển thị sơ đồ/timeline phối hợp `Writer ↔ Fact-checker` qua các vòng và badge quyền công cụ (`Read-only Verifier`).
 
 ## Task 2: UC-09, bộ nhớ thương hiệu dài hạn (`brand_memory`), lọc PII và 2 eval case mới
 

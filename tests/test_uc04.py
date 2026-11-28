@@ -6,7 +6,7 @@ from agent.article import Article
 from agent.claims import blocking_claims
 from agent.llm import FakeLLM, LLMResponse, ToolCall
 from agent.trace import Tracer
-from agent.uc04 import fact_check_loop, run_uc04
+from agent.uc04 import ExtractedClaim, fact_check_loop, run_uc04, verify_claims
 from tests.uc03_fixture import CHUNK, CITATION, article_markdown, kb, outline
 
 # ---------------------------------------------------------------------------
@@ -318,3 +318,113 @@ def test_evals_uc04_offline_all_pass(tmp_path):
     for r in report["results"]:
         assert r["passed"] is True
         assert all(v is True for v in r["checks"].values())
+    assert summary["claims_passed"] is True
+    assert summary["total_claims"] == 40
+    assert summary["claim_accuracy"] >= 0.85
+    assert summary["trap_catch_rate"] >= 0.80
+
+
+# ---------------------------------------------------------------------------
+# Phase 3, Task 1 — Coordination trace (K6) & verify_claims & 40 labeled claims
+# ---------------------------------------------------------------------------
+
+
+def test_coordination_trace_records_handoffs(tmp_path):
+    """Chạy fact_check_loop 2 vòng → trace có đủ các sự kiện decision action='agent_handoff'
+    theo đúng thứ tự writer -> fact_checker và fact_checker -> writer."""
+    llm = FakeLLM(
+        *uc04_responses_contradicted(),
+        *revise_responses(),
+        *uc04_responses_contradicted(),
+    )
+    tracer = Tracer("test-handoffs", traces_dir=tmp_path)
+    _, final_report = fact_check_loop(
+        SAMPLE_ARTICLE, kb=kb(), llm=llm, tracer=tracer, max_rounds=2
+    )
+    assert final_report.round == 2
+
+    handoffs = [
+        e for e in tracer.events
+        if e.get("event") == "decision" and e.get("action") == "agent_handoff"
+    ]
+    assert len(handoffs) == 4
+    expected_sequence = [
+        (1, "writer", "fact_checker", "Article"),
+        (1, "fact_checker", "writer", "ClaimReport+feedback"),
+        (2, "writer", "fact_checker", "Article"),
+        (2, "fact_checker", "writer", "ClaimReport"),
+    ]
+    for ev, (rnd, src, dst, payload) in zip(handoffs, expected_sequence, strict=True):
+        assert ev["round"] == rnd
+        assert ev["from_agent"] == src
+        assert ev["to_agent"] == dst
+        assert ev["payload_type"] == payload
+        assert "claims_total" in ev
+        assert "blocking_count" in ev
+        assert "feedback_count" in ev
+
+    # Vòng 1 trả feedback nên feedback_count > 0 và blocking_count > 0
+    assert handoffs[1]["blocking_count"] >= 1
+    assert handoffs[1]["feedback_count"] >= 1
+
+
+def test_verify_claims_accepts_strings_and_extracted(tmp_path):
+    """verify_claims nhận cả list[str] lẫn list[ExtractedClaim] và áp dụng apply_evidence_rule."""
+    llm = FakeLLM(
+        LLMResponse(
+            tool_calls=[ToolCall(id="s1", name="kb_search", args={"query": "giảm nhiệt độ mái"})]
+        ),
+        NO_TOOL,
+        reply(evidence_supported()),
+    )
+    tracer = Tracer("test-verify-str", traces_dir=tmp_path)
+    verdicts = verify_claims(
+        ["Mái mát có thể giảm nhiệt độ bề mặt mái tới 28°C"],
+        kb=kb(),
+        llm=llm,
+        tracer=tracer,
+    )
+    assert len(verdicts) == 1
+    assert verdicts[0].has_number is True
+    assert verdicts[0].verdict == "supported"
+
+    llm2 = FakeLLM(
+        LLMResponse(
+            tool_calls=[ToolCall(id="s1", name="kb_search", args={"query": "giảm nhiệt độ mái"})]
+        ),
+        NO_TOOL,
+        reply(evidence_contradicted()),
+    )
+    verdicts2 = verify_claims(
+        [
+            ExtractedClaim(
+                claim="Mái mát có thể giảm nhiệt độ bề mặt mái tới 28°C",
+                heading="Hiệu quả",
+                paragraph=0,
+                has_number=True,
+            )
+        ],
+        kb=kb(),
+        llm=llm2,
+    )
+    assert verdicts2[0].verdict == "contradicted"
+    assert verdicts2[0].location.heading == "Hiệu quả"
+
+
+def test_labeled_claims_dataset_and_offline_eval():
+    """Bộ 40 khẳng định gán nhãn đủ 40 mục, >= 10 bẫy, đủ 3 nhãn và offline đạt ngưỡng."""
+    from evals.uc04 import evaluate_labeled_claims, load_labeled_claims
+
+    items = load_labeled_claims()
+    assert len(items) == 40
+    traps = [item for item in items if item["is_trap"]]
+    assert len(traps) >= 10
+    verdicts = {item["expected_verdict"] for item in items}
+    assert verdicts == {"supported", "contradicted", "unverifiable"}
+
+    res = evaluate_labeled_claims(live=False)
+    assert res["total_claims"] == 40
+    assert res["total_traps"] == len(traps)
+    assert res["claim_accuracy"] >= 0.85
+    assert res["trap_catch_rate"] >= 0.80
+    assert res["claims_passed"] is True

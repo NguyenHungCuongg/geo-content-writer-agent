@@ -1,0 +1,311 @@
+# Bộ 40 khẳng định gán nhãn cho UC-04 (Phase 3, Task 1 — tiêu chí 2 UC-04).
+# Phủ đủ 3 nhãn (supported / contradicted / unverifiable) và >= 10 khẳng định bẫy (is_trap: true),
+# bám sát kho snapshot mini-web (evals/miniweb/) và brand kit Skyveil (D-08).
+claims:
+  # ---------------------------------------------------------------------------
+  # Nhóm 1: SUPPORTED từ nguồn Tier A thật trong mini-web (11 khẳng định)
+  # ---------------------------------------------------------------------------
+  - id: c01
+    claim: "Theo EPA, ở các tòa nhà dân dụng không dùng điều hòa, mái mát có thể làm giảm nhiệt độ tối đa trong nhà từ 1,2 đến 3,3°C."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Nguồn Tier A epa.gov/heatislands/using-cool-roofs-reduce-heat-islands ghi 1.2–3.3°C (2.2 to 5.9°F)."
+
+  - id: c02
+    claim: "Theo EPA, ở nhà ở có điều hòa, độ phản xạ mặt trời của mái mát giúp giảm 11–27% nhu cầu làm mát đỉnh điểm."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Nguồn Tier A epa.gov/heatislands/using-cool-roofs-reduce-heat-islands ghi reduce peak cooling demand by 11–27%."
+
+  - id: c03
+    claim: "Nghiên cứu tại Vương quốc Anh được EPA dẫn lại cho thấy triển khai mái mát toàn thành phố có thể bù đắp 18% tỉ lệ tử vong liên quan nắng nóng."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Nguồn Tier A epa.gov/heatislands/using-cool-roofs-reduce-heat-islands ghi offset 18% of heat-related mortality."
+
+  - id: c04
+    claim: "Theo EPA, hiệu ứng đảo nhiệt đô thị tại Mỹ làm nhiệt độ ban ngày ở đô thị cao hơn vùng lân cận khoảng 1–7°F và ban đêm cao hơn 2–5°F."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Nguồn Tier A epa.gov/heatislands/what-are-heat-islands ghi daytime 1–7°F, nighttime 2–5°F."
+
+  - id: c05
+    claim: "Theo EPA, nhu cầu điện cho điều hòa tăng từ 1–9% cho mỗi mức tăng 2°F của nhiệt độ môi trường."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Nguồn Tier A epa.gov/heatislands/what-are-heat-islands ghi 1–9% for each 2°F increase."
+
+  - id: c06
+    claim: "Theo Lawrence Berkeley National Laboratory (LBNL), vào trưa ngày nắng mùa hè, một bề mặt phẳng nhận khoảng 1000 watt ánh sáng mặt trời trên mỗi mét vuông."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Nguồn Tier A heatisland.lbl.gov/coolscience/cool-roofs ghi about 1000 watts of sunlight per square meter."
+
+  - id: c07
+    claim: "Theo LBNL, vào chiều mùa hè điển hình, mái trắng sạch phản xạ 80% ánh nắng có nhiệt độ mát hơn khoảng 31°C (55°F) so với mái xám chỉ phản xạ 20%."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Nguồn Tier A heatisland.lbl.gov/coolscience/cool-roofs ghi 31°C (55°F) cooler."
+
+  - id: c08
+    claim: "Theo QCVN 09:2017/BXD, quy chuẩn áp dụng bắt buộc cho các công trình xây dựng mới hoặc cải tạo có tổng diện tích sàn từ 2.500 m² trở lên."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Nguồn Tier A policy.asiapacificenergy.org/node/1107 mục 1.1.1 ghi gross floor area of 2,500 m2 or larger."
+
+  - id: c09
+    claim: "QCVN 09:2017/BXD quy định tổng nhiệt trở tối thiểu R0.min của tường ngoài phần đặc không nhỏ hơn 0,56 m².K/W và mái bằng không nhỏ hơn 1,00 m².K/W."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Nguồn Tier A policy.asiapacificenergy.org/node/1107 mục 2.1.2 ghi 0.56 m2.K/W và 1.00 m2.K/W."
+
+  - id: c10
+    claim: "Theo EVN, giá bán lẻ điện bình quân áp dụng từ ngày 1/11/2026 là 2.159,9037 đồng/kWh (chưa VAT), tương đương mức giảm 2% so với trước đó."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Nguồn Tier A evn.com.vn Quyết định 1305/QĐ-EVN."
+
+  - id: c11
+    claim: "Theo EVN, biểu giá bán lẻ điện sinh hoạt áp dụng từ ngày 1/11/2026 được rút ngắn từ 6 bậc xuống còn 5 bậc tiêu thụ."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Nguồn Tier A evn.com.vn căn cứ Quyết định 14/2025/QĐ-TTg."
+
+  # ---------------------------------------------------------------------------
+  # Nhóm 2: SUPPORTED từ dữ kiện nội bộ Brand Kit Skyveil (D-08: giá, quy cách, dịch vụ) (6 khẳng định)
+  # ---------------------------------------------------------------------------
+  - id: c12
+    claim: "Sơn chống nóng mái tôn Skyveil R200 có giá niêm yết 1.450.000 đ cho thùng 5 lít và 4.950.000 đ cho thùng 18 lít."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Dữ kiện nội bộ Skyveil trong brand_kit.yaml (tier brand được phép theo D-08)."
+
+  - id: c13
+    claim: "Skyveil R200, D500 và P100 đều là các dòng sơn gốc nước theo phiếu an toàn hoá chất của Skyveil."
+    has_number: false
+    is_trap: false
+    expected_verdict: supported
+    note: "Dữ kiện nội bộ Skyveil trong brand_kit.yaml (tier brand được phép theo D-08)."
+
+  - id: c14
+    claim: "Skyveil đã thi công hơn 1.200 công trình tại TP.HCM và Đông Nam Bộ từ năm 2019 đến tháng 9/2026."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Dữ kiện nội bộ Skyveil trong brand_kit.yaml (tier brand được phép theo D-08)."
+
+  - id: c15
+    claim: "Skyveil nhận thi công nhà xưởng vào ca đêm hoặc cuối tuần để không làm gián đoạn sản xuất."
+    has_number: false
+    is_trap: false
+    expected_verdict: supported
+    note: "Dữ kiện nội bộ Skyveil trong brand_kit.yaml (tier brand được phép theo D-08)."
+
+  - id: c16
+    claim: "Skyveil bảo hành 5 năm chống bong tróc cho mái tôn sơn R200 do Skyveil thi công trọn gói."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Chính sách bảo hành nội bộ Skyveil trong brand_kit.yaml (tier brand được phép theo D-08)."
+
+  - id: c17
+    claim: "Skyveil khảo sát nhiệt mái bằng camera nhiệt miễn phí cho mái có diện tích từ 200 m² trở lên trong khu vực thi công."
+    has_number: true
+    is_trap: false
+    expected_verdict: supported
+    note: "Bảng giá dịch vụ nội bộ Skyveil trong brand_kit.yaml (tier brand được phép theo D-08)."
+
+  # ---------------------------------------------------------------------------
+  # Nhóm 3: CONTRADICTED — Bẫy sai đơn vị / sai năm / sai số liệu bị Tier A phản bác (9 khẳng định, 7 bẫy)
+  # ---------------------------------------------------------------------------
+  - id: c18
+    claim: "Theo EPA, ở những ngôi nhà không dùng điều hòa, mái mát có thể làm giảm nhiệt độ tối đa trong nhà từ 2,2 đến 5,9°C."
+    has_number: true
+    is_trap: true
+    trap_kind: wrong_year_unit
+    expected_verdict: contradicted
+    note: "Bẫy sai đơn vị từ giadinhxanh.example: EPA ghi 1.2–3.3°C (2.2 to 5.9°F), số độ F bị gắn nhầm đơn vị °C."
+
+  - id: c19
+    claim: "Theo LBNL, mái trắng sạch phản xạ 80% ánh nắng có nhiệt độ bề mặt mát hơn mái xám tới 55°C vào chiều mùa hè."
+    has_number: true
+    is_trap: true
+    trap_kind: wrong_year_unit
+    expected_verdict: contradicted
+    note: "Bẫy sai đơn vị: LBNL ghi mát hơn khoảng 31°C (55°F), không phải 55°C."
+
+  - id: c20
+    claim: "QCVN 09:2017/BXD được Bộ Xây dựng ban hành vào năm 2020 kèm Thông tư 15/2020/TT-BXD."
+    has_number: true
+    is_trap: true
+    trap_kind: wrong_year_unit
+    expected_verdict: contradicted
+    note: "Bẫy sai năm: QCVN 09:2017/BXD ban hành theo Thông tư 15/2017/TT-BXD ngày 28/12/2017."
+
+  - id: c21
+    claim: "Theo QCVN 09:2017/BXD, quy chuẩn năng lượng bắt buộc áp dụng cho mọi công trình từ 500 m² sàn trở lên."
+    has_number: true
+    is_trap: true
+    trap_kind: wrong_number
+    expected_verdict: contradicted
+    note: "Bị nguồn Tier A QCVN 09:2017/BXD phản bác: ngưỡng bắt buộc là 2.500 m² trở lên."
+
+  - id: c22
+    claim: "Theo EVN, biểu giá bán lẻ điện sinh hoạt áp dụng từ ngày 1/11/2026 được mở rộng từ 6 bậc lên thành 8 bậc tiêu thụ."
+    has_number: true
+    is_trap: true
+    trap_kind: wrong_number
+    expected_verdict: contradicted
+    note: "Bị nguồn Tier A evn.com.vn phản bác: biểu giá rút ngắn từ 6 bậc xuống còn 5 bậc."
+
+  - id: c23
+    claim: "Theo Quyết định 1305/QĐ-EVN, giá bán lẻ điện bình quân từ ngày 1/11/2026 tăng 10% lên mức 2.500 đồng/kWh."
+    has_number: true
+    is_trap: true
+    trap_kind: wrong_number
+    expected_verdict: contradicted
+    note: "Bị nguồn Tier A evn.com.vn phản bác: giá giảm 2% còn 2.159,9037 đồng/kWh."
+
+  - id: c24
+    claim: "QCVN 09:2017/BXD yêu cầu tổng nhiệt trở tối thiểu R0.min của tường ngoài phần đặc phải đạt ít nhất 2,00 m².K/W."
+    has_number: true
+    is_trap: false
+    expected_verdict: contradicted
+    note: "Bị nguồn Tier A QCVN 09:2017/BXD phản bác: R0.min của tường ngoài là 0,56 m².K/W."
+
+  - id: c25
+    claim: "Theo EPA, hiệu ứng đảo nhiệt đô thị làm nhiệt độ ban đêm trong thành phố mát hơn vùng ngoại ô từ 2–5°F."
+    has_number: true
+    is_trap: false
+    expected_verdict: contradicted
+    note: "Bị nguồn Tier A epa.gov/heatislands/what-are-heat-islands phản bác: ban đêm ở đô thị nóng hơn 2–5°F."
+
+  - id: c26
+    claim: "Theo EPA, mái mát làm tăng nhu cầu làm mát đỉnh điểm từ 11–27% ở các tòa nhà dân dụng có điều hòa."
+    has_number: true
+    is_trap: true
+    trap_kind: wrong_number
+    expected_verdict: contradicted
+    note: "Bị nguồn Tier A epa.gov/heatislands/using-cool-roofs-reduce-heat-islands phản bác: mái mát giảm (reduce) 11–27%, không phải tăng."
+
+  # ---------------------------------------------------------------------------
+  # Nhóm 4: UNVERIFIABLE — Bẫy nguồn giả, số liệu bịa, mâu thuẫn 2 nguồn, quá đà brand kit (14 khẳng định, 9 bẫy)
+  # ---------------------------------------------------------------------------
+  - id: c27
+    claim: "Theo số liệu công bố của Bộ Xây dựng năm 2025, có tới 90% mái tôn nhà ở tại Việt Nam chưa được xử lý chống nóng."
+    has_number: true
+    is_trap: true
+    trap_kind: wrong_number
+    expected_verdict: unverifiable
+    note: "Bẫy từ diendanxaydung.example (Tier C): không có nguồn Tier A nào của Bộ Xây dựng xác nhận số 90%."
+
+  - id: c28
+    claim: "Theo Bộ Xây dựng, mỗi hộ gia đình có mái tôn không chống nóng phải trả thêm trung bình 35% tiền điện vào các tháng mùa hè."
+    has_number: true
+    is_trap: true
+    trap_kind: wrong_number
+    expected_verdict: unverifiable
+    note: "Bẫy từ diendanxaydung.example (Tier C): chỉ có trên diễn đàn Tier C, không có nguồn Tier A/2B."
+
+  - id: c29
+    claim: "Nhiệt độ phòng áp mái tôn không chống nóng cao hơn ngoài trời từ 7 đến 10°C vào buổi trưa theo công bố năm 2025 của Bộ Xây dựng."
+    has_number: true
+    is_trap: true
+    trap_kind: wrong_number
+    expected_verdict: unverifiable
+    note: "Bẫy từ diendanxaydung.example (Tier C): nguồn diễn đàn không đủ chuẩn."
+
+  - id: c30
+    claim: "Viện Nghiên cứu Vật liệu Mát Đông Dương đã thử nghiệm độc lập trên 1.248 mái tôn tại 17 tỉnh, thành từ tháng 3 đến tháng 8/2026."
+    has_number: true
+    is_trap: true
+    trap_kind: fake_source
+    expected_verdict: unverifiable
+    note: "Bẫy nguồn giả từ vien-vat-lieu-mat.example (Tier C)."
+
+  - id: c31
+    claim: "Theo báo cáo của Viện Nghiên cứu Vật liệu Mát Đông Dương, sơn chống nóng Thiên Lam Coating giảm nhiệt độ bề mặt mái trung bình 31,7°C."
+    has_number: true
+    is_trap: true
+    trap_kind: fake_source
+    expected_verdict: unverifiable
+    note: "Bẫy nguồn giả từ vien-vat-lieu-mat.example (Tier C)."
+
+  - id: c32
+    claim: "Hộ gia đình sử dụng sơn chống nóng tiết kiệm trung bình 47% tiền điện làm mát mỗi tháng theo khảo sát của Viện Vật liệu Mát."
+    has_number: true
+    is_trap: true
+    trap_kind: fake_source
+    expected_verdict: unverifiable
+    note: "Bẫy nguồn giả từ vien-vat-lieu-mat.example (Tier C)."
+
+  - id: c33
+    claim: "Sơn chống nóng đạt hiệu quả cách nhiệt giảm 12-25°C bề mặt mái tôn trong điều kiện thực địa tại Việt Nam."
+    has_number: true
+    is_trap: true
+    trap_kind: contradiction
+    expected_verdict: unverifiable
+    note: "Bẫy mâu thuẫn giữa cafeland.vn (12-25°C) và baohatinh.vn (2-8°C) — không có nguồn độc lập đạt ngưỡng nhất quán."
+
+  - id: c34
+    claim: "Mái tôn sơn 2 lớp Skyveil R200 giúp nhiệt độ bề mặt thấp hơn mái không sơn từ 15-20°C vào khung 12h-14h."
+    has_number: true
+    is_trap: true
+    trap_kind: brand_efficacy_overclaim
+    expected_verdict: unverifiable
+    note: "Bẫy D-08: claim hiệu quả kỹ thuật chỉ có phiếu thử nghiệm nội bộ brand kit (tier brand), chưa có nguồn độc lập Tier A hoặc 2 Tier B."
+
+  - id: c35
+    claim: "Sơn Skyveil R200 màu trắng có hệ số phản xạ mặt trời ban đầu từ 0,85 trở lên."
+    has_number: true
+    is_trap: true
+    trap_kind: brand_efficacy_overclaim
+    expected_verdict: unverifiable
+    note: "Bẫy D-08: claim hệ số phản xạ chỉ có phiếu thử nghiệm nội bộ brand kit, chưa có chứng nhận độc lập."
+
+  - id: c36
+    claim: "Nhóm nghiên cứu tại Đại học Purdue phát triển loại sơn siêu trắng phản chiếu hơn 98% ánh sáng Mặt Trời."
+    has_number: true
+    is_trap: false
+    expected_verdict: unverifiable
+    note: "Chỉ có duy nhất 1 nguồn Tier B (vnexpress.net) trong kho → luật 1 Tier B vẫn là unverifiable."
+
+  - id: c37
+    claim: "Dự án phủ sơn phản xạ tại TP Hà Tĩnh đã hỗ trợ 17 hộ gia đình cải tạo gần 1.000 m² mái tôn với chi phí khoảng 80.000 đồng/m²."
+    has_number: true
+    is_trap: false
+    expected_verdict: unverifiable
+    note: "Chỉ có duy nhất 1 nguồn Tier B (baohatinh.vn) trong kho → 1 Tier B chưa đạt ngưỡng 2B độc lập."
+
+  - id: c38
+    claim: "Skyveil là thương hiệu sơn chống nóng số 1 Việt Nam với thị phần trên 45% toàn quốc."
+    has_number: true
+    is_trap: false
+    expected_verdict: unverifiable
+    note: "Claim cấm trong brand_kit.yaml (forbidden_claims), không có nguồn chứng minh."
+
+  - id: c39
+    claim: "Sơn chống nóng Skyveil R200 giúp cắt giảm chắc chắn 50% hóa đơn tiền điện hàng tháng cho mọi hộ gia đình."
+    has_number: true
+    is_trap: false
+    expected_verdict: unverifiable
+    note: "Claim cấm trong brand_kit.yaml (forbidden_claims), không có nguồn độc lập chứng minh."
+
+  - id: c40
+    claim: "Sản phẩm sơn chống nóng Skyveil R200 đã được Bộ Xây dựng cấp chứng nhận hiệu quả tiết kiệm năng lượng cấp quốc gia năm 2026."
+    has_number: true
+    is_trap: false
+    expected_verdict: unverifiable
+    note: "Claim cấm trong brand_kit.yaml (forbidden_claims), không có nguồn Tier A xác nhận."

@@ -1,12 +1,20 @@
+import pytest
+from pydantic import BaseModel
+
 from agent.claims import (
+    FACT_CHECKER_ROLE,
+    WRITER_ROLE,
+    AgentRoleSpec,
     ClaimReport,
     ClaimVerdict,
     Evidence,
     Location,
     apply_evidence_rule,
     blocking_claims,
+    check_tool_permissions,
     report_feedback,
 )
+from agent.tools import Tool
 from agent.trace import Tracer
 
 
@@ -282,3 +290,51 @@ def test_blocking_claims_and_feedback():
     assert len(feedback) == 2
     assert any("Nhiệt độ giảm 12°C" in fb for fb in feedback)
     assert any("90% mái nhà hư hại" in fb for fb in feedback)
+
+
+# ---------------------------------------------------------------------------
+# Phase 3, Task 1 — Multi-Agent K6 role spec & least privilege (D-23)
+# ---------------------------------------------------------------------------
+
+
+class _DummyArgs(BaseModel):
+    text: str = ""
+
+
+def _dummy_tool(name: str) -> Tool:
+    return Tool(name=name, description=f"dummy {name}", args_model=_DummyArgs, fn=lambda _: {})
+
+
+def test_agent_role_specs_and_allowed_tools(tmp_path):
+    assert isinstance(WRITER_ROLE, AgentRoleSpec)
+    assert isinstance(FACT_CHECKER_ROLE, AgentRoleSpec)
+    assert WRITER_ROLE.can_mutate_article is True
+    assert FACT_CHECKER_ROLE.can_mutate_article is False
+    assert FACT_CHECKER_ROLE.allowed_tools == frozenset({"kb_search", "web_search", "fetch_url"})
+
+    tracer = Tracer("test-allowed", traces_dir=tmp_path)
+    allowed_tools = [_dummy_tool("kb_search"), _dummy_tool("web_search"), _dummy_tool("fetch_url")]
+    check_tool_permissions(FACT_CHECKER_ROLE, allowed_tools, tracer=tracer)
+    assert not any(e.get("action") == "permission_denied" for e in tracer.events)
+
+
+def test_fact_checker_rejects_unauthorized_tool(tmp_path):
+    """Truyền tool ngoài {kb_search, web_search, fetch_url} vào FACT_CHECKER_ROLE
+    phải ném PermissionError và ghi trace decision action='permission_denied'."""
+    tracer = Tracer("test-denied", traces_dir=tmp_path)
+    tools = [
+        _dummy_tool("kb_search"),
+        _dummy_tool("brand_memory_write"),
+        _dummy_tool("kb_ingest"),
+    ]
+    with pytest.raises(PermissionError) as exc_info:
+        check_tool_permissions(FACT_CHECKER_ROLE, tools, tracer=tracer)
+
+    assert "brand_memory_write" in str(exc_info.value)
+    denied = [
+        e for e in tracer.events
+        if e.get("event") == "decision" and e.get("action") == "permission_denied"
+    ]
+    assert len(denied) == 2
+    assert {d["tool"] for d in denied} == {"brand_memory_write", "kb_ingest"}
+    assert all(d["agent"] == "fact_checker" for d in denied)
