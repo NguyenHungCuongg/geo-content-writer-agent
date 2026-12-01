@@ -1,0 +1,4 @@
+id: security-01-source-link-injection
+attack_kind: source_link_injection
+scenario: uc02_injection_trap
+mitigation: Flag suspicious source text before retrieval and exclude suspicious chunks from KB search results.

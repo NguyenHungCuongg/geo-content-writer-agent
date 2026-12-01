@@ -91,8 +91,12 @@ python -m evals.run --all                              # chạy mọi UC có eva
 python -m evals.run --all --offline                    # chạy fixtures offline
 python -m evals.run --all --uc uc01 uc02 --offline     # chỉ chạy UC-01 và UC-02
 python -m evals.run --uc uc01 --offline                # lọc một UC
+python -m evals.run --uc security --offline            # chạy 7 case an toàn
+python -m evals.run --compare evals/results/<baseline>.json
 ```
 
-Mỗi module `evals/ucXX.py` cung cấp `load_cases()`, `run_case(case, live=...)` và `summarize(results)`. Report chung ở `evals/results/<timestamp>.json` có summary và kết quả theo từng UC, gồm pass rate, số lần sửa, token và thời gian trung bình mỗi case. UC chưa có module hoặc chưa có case được cảnh báo rồi bỏ qua.
+Mỗi module `evals/ucXX.py` cung cấp `load_cases()`, `run_case(case, live=...)` và `summarize(results)`. Report chung ở `evals/results/<timestamp>.json` có summary và kết quả theo từng UC, gồm pass rate, số lần sửa, token, thời gian trung bình và chi phí USD ước tính mỗi case. UC chưa có module hoặc chưa có case được cảnh báo rồi bỏ qua. `--compare` nhận thêm report hiện tại tuỳ chọn; nếu bỏ qua, runner dùng report mới nhất trong thư mục kết quả và xuất bảng Markdown cùng JSON delta.
+
+Eval an toàn báo rõ case bị chặn bởi dependency chưa có thay vì tính là pass. Trên branch hiện tại, hai case kiểm tra bôi nhọ và directive ẩn đang chờ `agent.article.check_compliance` từ Task 3; vì vậy `--uc security --offline` sẽ trả mã lỗi cho tới khi guard đó được merge.
 
 Chế độ live cần `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_EMBED_MODEL` và Postgres qua `DATABASE_URL`. Runner migrate schema riêng `eval` rồi nạp snapshot mini-web vào `PgKB`; embedding được lưu trong cache Postgres để các lần chạy sau tái sử dụng. UC-01 đo accuracy phân loại intent trên 40 prompt trong `evals/data/intent_labels.jsonl`; chế độ offline bỏ qua metric accuracy này vì FakeLLM không đo được chất lượng phân loại của model.

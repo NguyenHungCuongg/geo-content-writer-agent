@@ -8,9 +8,10 @@ import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from pkgutil import iter_modules
 
 from dotenv import load_dotenv
+
+from agent.trace import estimate_cost_usd
 
 ROOT = Path(__file__).resolve().parents[1]
 EVALS_DIR = ROOT / "evals"
@@ -18,10 +19,7 @@ RESULTS_DIR = EVALS_DIR / "results"
 
 
 def discover_ucs() -> list[str]:
-    return sorted(
-        name for _, name, is_package in iter_modules([str(EVALS_DIR)])
-        if not is_package and re.fullmatch(r"uc\d{2}", name)
-    )
+    return [*(f"uc{number:02d}" for number in range(1, 10)), "security"]
 
 
 def load_cases() -> list[dict]:
@@ -101,6 +99,124 @@ def _normalize_summary(module_summary: dict, results: list[dict]) -> dict:
         )
         summary["avg_tokens_per_case"] = token_summary
     return summary
+
+
+def _attach_costs(results: list[dict], *, model: str) -> tuple[float, float]:
+    costs = []
+    for result in results:
+        tokens = result.get("tokens") or {}
+        result_model = result.get("model") or model
+        result["model"] = result_model
+        cost = estimate_cost_usd(
+            tokens.get("input", 0), tokens.get("output", 0), result_model
+        )
+        result["estimated_cost_usd"] = cost
+        result["total_cost_usd"] = cost
+        costs.append(cost)
+    return (round(sum(costs) / len(costs), 8) if costs else 0.0, round(sum(costs), 8))
+
+
+def _metric_value(summary: dict, metric: str):
+    aliases = {
+        "pass_rate": ("pass_rate",),
+        "avg_repairs_per_case": ("avg_repairs_per_case", "avg_repairs"),
+        "avg_tokens_per_case": ("avg_tokens_per_case",),
+        "avg_runtime_seconds": ("avg_runtime_seconds", "avg_duration"),
+        "recall_at_5": ("recall_at_5",),
+        "intent_accuracy": ("intent_accuracy",),
+        "claim_accuracy": ("claim_accuracy",),
+    }
+    for key in aliases[metric]:
+        if key in summary:
+            return summary[key]
+    if metric == "pass_rate" and summary.get("total_cases"):
+        return summary.get("passed", 0) / summary["total_cases"]
+    return None
+
+
+def _delta_value(baseline, current):
+    if isinstance(baseline, dict) or isinstance(current, dict):
+        left = baseline if isinstance(baseline, dict) else {}
+        right = current if isinstance(current, dict) else {}
+        return {
+            key: _delta_value(left.get(key), right.get(key))
+            for key in sorted(left.keys() | right.keys())
+        }
+    if isinstance(baseline, (int, float)) and isinstance(current, (int, float)):
+        return round(current - baseline, 6)
+    return None
+
+
+def compare_reports(baseline: dict, current: dict) -> dict:
+    """Return per-UC baseline/current/delta values for regression and quality metrics."""
+    baseline_ucs = baseline.get("by_uc", {})
+    current_ucs = current.get("by_uc", {})
+    metrics = (
+        "pass_rate",
+        "avg_repairs_per_case",
+        "avg_tokens_per_case",
+        "avg_runtime_seconds",
+        "recall_at_5",
+        "intent_accuracy",
+        "claim_accuracy",
+    )
+    by_uc = {}
+    for uc_name in sorted(baseline_ucs.keys() | current_ucs.keys()):
+        before = baseline_ucs.get(uc_name, {}).get("summary", {})
+        after = current_ucs.get(uc_name, {}).get("summary", {})
+        values = {}
+        deltas = {}
+        for metric in metrics:
+            left = _metric_value(before, metric)
+            right = _metric_value(after, metric)
+            delta = _delta_value(left, right)
+            values[metric] = {"baseline": left, "current": right, "delta": delta}
+            deltas[metric] = delta
+        by_uc[uc_name] = {"metrics": values, "delta": deltas}
+    return {
+        "baseline_timestamp": baseline.get("timestamp"),
+        "current_timestamp": current.get("timestamp"),
+        "by_uc": by_uc,
+    }
+
+
+def _render_comparison_markdown(comparison: dict) -> str:
+    lines = [
+        "| UC | Metric | Baseline | Current | Delta |",
+        "|---|---|---:|---:|---:|",
+    ]
+    for uc_name, value in comparison["by_uc"].items():
+        for metric, values in value["metrics"].items():
+            before, after, delta = (
+                values["baseline"], values["current"], values["delta"]
+            )
+            if isinstance(before, dict) or isinstance(after, dict):
+                before = json.dumps(before, sort_keys=True)
+                after = json.dumps(after, sort_keys=True)
+                delta = json.dumps(delta, sort_keys=True)
+            lines.append(
+                f"| {uc_name} | {metric} | {before if before is not None else 'n/a'} "
+                f"| {after if after is not None else 'n/a'} "
+                f"| {delta if delta is not None else 'n/a'} |"
+            )
+    return "\n".join(lines)
+
+
+def _read_report(path: Path) -> dict:
+    report = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(report, dict) or not isinstance(report.get("by_uc"), dict):
+        raise ValueError(f"Report không có cấu trúc eval hợp lệ: {path}")
+    return report
+
+
+def _latest_report(exclude: Path, *, reports_dir: Path = RESULTS_DIR) -> Path:
+    candidates = [
+        path for path in reports_dir.glob("*.json")
+        if path.resolve() != exclude.resolve() and "compare_" not in path.name
+    ]
+    if not candidates:
+        raise FileNotFoundError(f"Không có report hiện tại trong {reports_dir}")
+    return max(candidates, key=lambda path: path.stat().st_mtime)
 
 
 def _load_plugin(uc_name: str):
@@ -218,7 +334,7 @@ def run_evaluation(
     ingested_chunks = None
 
     for uc_name in selected:
-        if not re.fullmatch(r"uc\d{2}", uc_name):
+        if uc_name != "security" and not re.fullmatch(r"uc\d{2}", uc_name):
             warnings.append(f"{uc_name}: tên UC không hợp lệ, bỏ qua")
             continue
         plugin, warning = _load_plugin(uc_name)
@@ -227,7 +343,7 @@ def run_evaluation(
             continue
         loaded_plugins.append((uc_name, plugin))
 
-    if live and any(uc_name != "uc01" for uc_name, _ in loaded_plugins):
+    if live and any(uc_name not in {"uc01", "security"} for uc_name, _ in loaded_plugins):
         conn, ingested_chunks = _prepare_live_kb()
 
     try:
@@ -252,7 +368,11 @@ def run_evaluation(
                         t["total"] = t["input"] + t["output"]
                 results.append(result)
 
+            uc_model = _configured_model(live, results)
+            avg_cost_usd, total_cost_usd = _attach_costs(results, model=uc_model)
             summary = _normalize_summary(summarize(results), results)
+            summary["avg_cost_usd"] = avg_cost_usd
+            summary["total_cost_usd"] = total_cost_usd
             mem_kb = extra_summary.get("_memory_kb")
             summary.update({k: v for k, v in extra_summary.items() if not k.startswith("_")})
             if uc_name == "uc02" and callable(getattr(module, "evaluate_recall", None)):
@@ -303,6 +423,17 @@ def run_evaluation(
                             "Bỏ qua ở offline mode; độ chính xác chỉ đo bằng LLM live."
                         ),
                     })
+            if uc_name == "uc04" and callable(
+                getattr(module, "evaluate_labeled_claims", None)
+            ):
+                try:
+                    summary.update(module.evaluate_labeled_claims(live=live))
+                except Exception as error:
+                    summary.update({
+                        "claim_accuracy": None,
+                        "claims_passed": False,
+                        "claim_evaluation_error": f"{type(error).__name__}: {error}",
+                    })
 
             by_uc[uc_name] = {"summary": summary, "results": results}
             all_results.extend(results)
@@ -317,6 +448,14 @@ def run_evaluation(
         if value["summary"].get("failed", 0)
         or value["summary"].get("recall_passed") is False
         or value["summary"].get("intent_classification_passed") is False
+        or value["summary"].get("claims_passed") is False
+    )
+    total_cost_usd = round(
+        sum(result.get("estimated_cost_usd", 0.0) for result in all_results), 8
+    )
+    summary["total_cost_usd"] = total_cost_usd
+    summary["avg_cost_usd"] = (
+        round(total_cost_usd / len(all_results), 8) if all_results else 0.0
     )
     report = {
         "timestamp": datetime.now(UTC).isoformat(),
@@ -343,6 +482,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run selected UC evaluations")
     parser.add_argument("--all", action="store_true", help="run all available UC eval modules")
     parser.add_argument(
+        "--compare", nargs="+", metavar="REPORT",
+        help="compare <baseline.json> [<current.json>] and print a Markdown delta table",
+    )
+    parser.add_argument(
         "--uc", action="append", nargs="+", default=[], metavar="UC",
         help="run only these UC modules, for example --uc uc01 uc02",
     )
@@ -353,10 +496,44 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, default=RESULTS_DIR, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     selected = [name for group in args.uc for name in group]
+
+    if args.compare is not None:
+        if args.all or selected or args.offline:
+            parser.error("--compare không thể kết hợp với --all, --uc hoặc --offline")
+        if len(args.compare) not in (1, 2):
+            parser.error("--compare nhận baseline và tối đa một current report")
+        baseline_path = Path(args.compare[0])
+        try:
+            current_path = (
+                Path(args.compare[1]) if len(args.compare) == 2
+                else _latest_report(baseline_path, reports_dir=args.output_dir)
+            )
+            comparison = compare_reports(
+                _read_report(baseline_path), _read_report(current_path)
+            )
+            comparison["baseline_file"] = str(baseline_path)
+            comparison["current_file"] = str(current_path)
+            comparison["markdown"] = _render_comparison_markdown(comparison)
+            args.output_dir.mkdir(parents=True, exist_ok=True)
+            result_path = args.output_dir / (
+                f"compare_{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}.json"
+            )
+            result_path.write_text(
+                json.dumps(comparison, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except Exception as error:
+            print(f"So sánh report lỗi: {type(error).__name__}: {error}", file=sys.stderr)
+            return 1
+        print(comparison["markdown"])
+        print(f"JSON: {result_path}")
+        return 0
+
     if not args.all and not selected:
         parser.error("cần --all hoặc --uc <uc01 ...>")
 
-    sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     try:
         report = run_evaluation(
             live=not args.offline,

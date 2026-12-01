@@ -6,7 +6,7 @@ from agent.schemas import BrandProfile
 from agent.trace import Tracer
 from agent.uc01 import classify_intents
 from evals.checks import evaluate_case, fixture_prompt_set
-from evals.run import run_evaluation
+from evals.run import compare_reports, discover_ucs, main, run_evaluation
 from evals.uc01 import load_cases, load_intent_labels, score_intents
 
 
@@ -45,6 +45,8 @@ def test_uc01_cases_and_offline_runner_write_report(tmp_path):
     assert uc01_report["summary"]["schema_valid_rate"] == 1
     assert uc01_report["summary"]["intent_accuracy"] is None
     assert uc01_report["summary"]["avg_repairs_per_case"] >= 0
+    assert uc01_report["summary"]["total_cost_usd"] == 0
+    assert all(result["estimated_cost_usd"] == 0 for result in uc01_report["results"])
     assert {"timestamp", "mode", "model", "summary", "by_uc"} <= set(report)
     saved_report = json.loads(Path(report["result_file"]).read_text(encoding="utf-8"))
     results = saved_report["by_uc"]["uc01"]["results"]
@@ -62,6 +64,76 @@ def test_intent_labels_have_balanced_counts_and_score_accuracy():
     assert len(labels) == 40
     assert set(counts.values()) == {10}
     assert score_intents(labels, predictions)["intent_accuracy"] == 1.0
+
+
+def test_discover_ucs_includes_security_plugin():
+    assert discover_ucs() == [*(f"uc{number:02d}" for number in range(1, 10)), "security"]
+
+
+def test_compare_reports_computes_regression_deltas():
+    baseline = {
+        "timestamp": "baseline",
+        "by_uc": {
+            "uc02": {"summary": {
+                "pass_rate": 0.6,
+                "avg_repairs_per_case": 0.4,
+                "avg_tokens_per_case": {"input": 100, "output": 50},
+                "avg_runtime_seconds": 2.5,
+                "recall_at_5": 0.65,
+            }},
+            "uc04": {"summary": {"claim_accuracy": 0.7}},
+        },
+    }
+    current = {
+        "timestamp": "current",
+        "by_uc": {
+            "uc02": {"summary": {
+                "pass_rate": 0.8,
+                "avg_repairs_per_case": 0.1,
+                "avg_tokens_per_case": {"input": 120, "output": 40},
+                "avg_runtime_seconds": 2.0,
+                "recall_at_5": 0.8,
+            }},
+            "uc04": {"summary": {"claim_accuracy": 0.9}},
+        },
+    }
+
+    comparison = compare_reports(baseline, current)
+    uc02_delta = comparison["by_uc"]["uc02"]["delta"]
+
+    assert uc02_delta["pass_rate"] == 0.2
+    assert uc02_delta["avg_repairs_per_case"] == -0.3
+    assert uc02_delta["avg_tokens_per_case"] == {"input": 20, "output": -10}
+    assert uc02_delta["avg_runtime_seconds"] == -0.5
+    assert uc02_delta["recall_at_5"] == 0.15
+    assert comparison["by_uc"]["uc04"]["delta"]["claim_accuracy"] == 0.2
+
+
+def test_compare_cli_writes_markdown_and_json(tmp_path):
+    baseline_path = tmp_path / "baseline.json"
+    current_path = tmp_path / "current.json"
+    report = {"timestamp": "sample", "by_uc": {"uc01": {"summary": {
+        "pass_rate": 0.5,
+        "avg_repairs_per_case": 0.4,
+    }}}}
+    baseline_path.write_text(json.dumps(report), encoding="utf-8")
+    report["by_uc"]["uc01"]["summary"].update({
+        "pass_rate": 0.75,
+        "avg_repairs_per_case": 0.2,
+    })
+    current_path.write_text(json.dumps(report), encoding="utf-8")
+
+    exit_code = main([
+        "--compare", str(baseline_path), str(current_path),
+        "--output-dir", str(tmp_path),
+    ])
+
+    outputs = list(tmp_path.glob("compare_*.json"))
+    assert exit_code == 0
+    assert len(outputs) == 1
+    comparison = json.loads(outputs[0].read_text(encoding="utf-8"))
+    assert "| UC | Metric | Baseline | Current | Delta |" in comparison["markdown"]
+    assert comparison["by_uc"]["uc01"]["delta"]["pass_rate"] == 0.25
 
 
 def test_runner_warns_and_skips_uc_without_cases(tmp_path):
@@ -110,6 +182,10 @@ def test_runner_fills_total_tokens_and_survives_unhandled_case_error(tmp_path, m
         "output": 25.0,
         "total": 75.0,
     }
+    uc_results = report["by_uc"]["uc03"]["results"]
+    assert uc_results[0]["estimated_cost_usd"] == 0.00003
+    assert report["by_uc"]["uc03"]["summary"]["total_cost_usd"] == 0.00003
+    assert report["by_uc"]["uc03"]["summary"]["avg_cost_usd"] == 0.000015
 
 
 def test_live_uc01_skips_kb_setup_and_uses_prefixed_intent_metadata(tmp_path, monkeypatch):
