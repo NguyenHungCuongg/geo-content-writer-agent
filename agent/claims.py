@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from agent.tools import Tool
 from agent.trace import Tracer
@@ -75,6 +75,8 @@ class ClaimReport(BaseModel):
 
 class AgentRoleSpec(BaseModel):
     """Đặc tả vai trò, quyền công cụ và schema giao tiếp của một agent (K6, D-23)."""
+
+    model_config = ConfigDict(frozen=True)
 
     name: Literal["writer", "fact_checker"]
     title: str

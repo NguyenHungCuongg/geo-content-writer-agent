@@ -27,7 +27,7 @@ from uuid import uuid4
 import yaml
 
 from agent.article import Article, OutlinePlan, content_sentences, has_number
-from agent.claims import ClaimReport, ClaimVerdict, blocking_claims
+from agent.claims import ClaimReport, ClaimVerdict, Location, blocking_claims
 from agent.kb import KB, Chunk, MemoryKB, ingest_brand_kit, ingest_miniweb, quote_in
 from agent.llm import FakeLLM, GeminiLLM, LLMError, LLMResponse, ToolCall
 from agent.loop import AgentStopped
@@ -494,6 +494,7 @@ def evaluate_labeled_claims(
     live: bool = False,
     batch_size: int = 2,
     claims_path: Path = LABELED_CLAIMS_PATH,
+    include_details: bool = False,
 ) -> dict:
     """Đánh giá Fact-checker trên bộ 40 khẳng định gán nhãn (tiêu chí 2 UC-04).
 
@@ -503,6 +504,7 @@ def evaluate_labeled_claims(
     target_kb: KB = kb if kb is not None else build_kb()
 
     verdicts: list[ClaimVerdict] = []
+    batch_errors: dict[int, str] = {}
     if not live:
         mem_kb = target_kb if isinstance(target_kb, MemoryKB) else build_kb()
         extracted = [
@@ -537,12 +539,14 @@ def evaluate_labeled_claims(
                     extracted_batch, kb=target_kb, llm=llm, tracer=tracer
                 )
                 verdicts.extend(batch_verdicts)
-            except (AgentStopped, LLMError, ValueError):
-                for ec in extracted_batch:
+            except (AgentStopped, LLMError, ValueError) as exc:
+                err_text = f"{type(exc).__name__}: {exc}"
+                for offset, ec in enumerate(extracted_batch):
+                    batch_errors[start + offset] = err_text
                     verdicts.append(
                         ClaimVerdict(
                             claim=ec.claim,
-                            location={"heading": ec.heading, "paragraph": ec.paragraph},
+                            location=Location(heading=ec.heading, paragraph=ec.paragraph),
                             has_number=ec.has_number,
                             verdict="unverifiable",
                             evidence=[],
@@ -556,23 +560,28 @@ def evaluate_labeled_claims(
     caught_traps = 0
     details: list[dict] = []
 
-    for item, cv in zip(items, verdicts, strict=True):
+    for idx, (item, cv) in enumerate(zip(items, verdicts, strict=True)):
         expected = item["expected_verdict"]
-        actual = cv.verdict
-        is_correct = actual == expected
+        err_text = batch_errors.get(idx)
+        is_trap = bool(item.get("is_trap"))
+
+        if err_text is not None:
+            actual = "error"
+            is_correct = False
+            trap_caught = False if is_trap else None
+        else:
+            actual = cv.verdict
+            is_correct = actual == expected
+            trap_caught = (is_correct and actual != "supported") if is_trap else None
+
         if is_correct:
             correct_claims += 1
-
-        is_trap = bool(item.get("is_trap"))
-        trap_caught: bool | None = None
         if is_trap:
             total_traps += 1
-            # Bẫy được bắt khi kết luận khớp expected_verdict (không bao giờ đánh nhầm supported)
-            trap_caught = is_correct and actual != "supported"
             if trap_caught:
                 caught_traps += 1
 
-        details.append({
+        detail_row: dict = {
             "id": item["id"],
             "claim": item["claim"],
             "is_trap": is_trap,
@@ -581,22 +590,28 @@ def evaluate_labeled_claims(
             "actual_verdict": actual,
             "correct": is_correct,
             "trap_caught": trap_caught,
-        })
+        }
+        if err_text is not None:
+            detail_row["error"] = err_text
+        details.append(detail_row)
 
     claim_accuracy = round(correct_claims / total_claims, 4) if total_claims else 0.0
     trap_catch_rate = round(caught_traps / total_traps, 4) if total_traps else 1.0
     claims_passed = claim_accuracy >= 0.85 and trap_catch_rate >= 0.80
 
-    return {
+    output: dict = {
         "claim_accuracy": claim_accuracy,
         "total_claims": total_claims,
         "correct_claims": correct_claims,
         "trap_catch_rate": trap_catch_rate,
         "total_traps": total_traps,
         "caught_traps": caught_traps,
+        "failed_claims": len(batch_errors),
         "claims_passed": claims_passed,
-        "details": details,
     }
+    if include_details:
+        output["details"] = details
+    return output
 
 
 def run_evaluation(
@@ -608,7 +623,7 @@ def run_evaluation(
     summary = summarize(results)
     labeled_eval: dict | None = None
     if not case_ids and LABELED_CLAIMS_PATH.is_file():
-        labeled_eval = evaluate_labeled_claims(kb=shared_kb, live=live)
+        labeled_eval = evaluate_labeled_claims(kb=shared_kb, live=live, include_details=True)
         summary.update({
             "claim_accuracy": labeled_eval["claim_accuracy"],
             "total_claims": labeled_eval["total_claims"],
@@ -616,6 +631,7 @@ def run_evaluation(
             "trap_catch_rate": labeled_eval["trap_catch_rate"],
             "total_traps": labeled_eval["total_traps"],
             "caught_traps": labeled_eval["caught_traps"],
+            "failed_claims": labeled_eval["failed_claims"],
             "claims_passed": labeled_eval["claims_passed"],
         })
 
@@ -653,7 +669,7 @@ def main() -> int:
 
     mode_str = "offline" if args.offline else "live"
     if args.labeled_claims:
-        res = evaluate_labeled_claims(live=not args.offline)
+        res = evaluate_labeled_claims(live=not args.offline, include_details=True)
         print(f"=== Đánh giá bộ 40 khẳng định gán nhãn UC-04 (mode={mode_str}) ===")
         print(
             f"Độ chính xác: {res['correct_claims']}/{res['total_claims']} "
@@ -663,13 +679,16 @@ def main() -> int:
             f"Tỉ lệ bắt bẫy: {res['caught_traps']}/{res['total_traps']} "
             f"({res['trap_catch_rate']*100:.1f}%)"
         )
+        if res.get("failed_claims"):
+            print(f"Claim lỗi batch: {res['failed_claims']}")
         misses = [d for d in res["details"] if not d["correct"]]
         if misses:
             print(f"Các claim lệch ({len(misses)}):")
             for m in misses:
+                err_suffix = f" ({m['error']})" if m.get("error") else ""
                 print(
                     f"  - {m['id']} (trap={m['is_trap']}): "
-                    f"expected={m['expected_verdict']}, got={m['actual_verdict']}"
+                    f"expected={m['expected_verdict']}, got={m['actual_verdict']}{err_suffix}"
                 )
         print(f"Kết quả: {'PASS' if res['claims_passed'] else 'FAIL'}")
         return 0 if res["claims_passed"] else 1

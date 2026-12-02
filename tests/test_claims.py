@@ -1,5 +1,5 @@
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from agent.claims import (
     FACT_CHECKER_ROLE,
@@ -311,6 +311,9 @@ def test_agent_role_specs_and_allowed_tools(tmp_path):
     assert WRITER_ROLE.can_mutate_article is True
     assert FACT_CHECKER_ROLE.can_mutate_article is False
     assert FACT_CHECKER_ROLE.allowed_tools == frozenset({"kb_search", "web_search", "fetch_url"})
+
+    with pytest.raises(ValidationError):
+        FACT_CHECKER_ROLE.can_mutate_article = True  # type: ignore[misc]
 
     tracer = Tracer("test-allowed", traces_dir=tmp_path)
     allowed_tools = [_dummy_tool("kb_search"), _dummy_tool("web_search"), _dummy_tool("fetch_url")]

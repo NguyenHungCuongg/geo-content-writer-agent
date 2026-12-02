@@ -26,11 +26,11 @@ function formatAgentLabel(agent: string): string {
   return agent
 }
 
-function extractHandoffs(events: TraceEvent[], report: ClaimReport, blockingCount: number): HandoffStep[] {
-  const realHandoffs: HandoffStep[] = events
+function extractHandoffs(events: TraceEvent[], defaultRound: number): HandoffStep[] {
+  return events
     .filter((e) => e.event === 'decision' && e.action === 'agent_handoff')
     .map((e) => ({
-      round: Number(e.round ?? report.round ?? 1),
+      round: Number(e.round ?? defaultRound ?? 1),
       fromAgent: String(e.from_agent ?? 'writer'),
       toAgent: String(e.to_agent ?? 'fact_checker'),
       payloadType: String(e.payload_type ?? 'ClaimReport'),
@@ -39,31 +39,6 @@ function extractHandoffs(events: TraceEvent[], report: ClaimReport, blockingCoun
       feedbackCount: Number(e.feedback_count ?? 0),
       ts: e.ts,
     }))
-
-  if (realHandoffs.length > 0) return realHandoffs
-
-  // Khi chạy UC-04 độc lập (không qua fact_check_loop): hiển thị sơ đồ giao tiếp chuẩn K6 của vòng hiện tại.
-  const round = Math.max(1, report.round || 1)
-  return [
-    {
-      round,
-      fromAgent: 'writer',
-      toAgent: 'fact_checker',
-      payloadType: 'Article',
-      claimsTotal: 0,
-      blockingCount: 0,
-      feedbackCount: 0,
-    },
-    {
-      round,
-      fromAgent: 'fact_checker',
-      toAgent: 'writer',
-      payloadType: blockingCount > 0 ? 'ClaimReport+feedback' : 'ClaimReport',
-      claimsTotal: report.claims.length,
-      blockingCount,
-      feedbackCount: blockingCount,
-    },
-  ]
 }
 
 export function FactCheckPanel({
@@ -76,15 +51,15 @@ export function FactCheckPanel({
   baseHeadingLevel?: 2 | 3
 }) {
   const blocking = report.claims.filter((c) => c.has_number && c.verdict !== 'supported')
-  const handoffs = extractHandoffs(events, report, blocking.length)
+  const handoffs = extractHandoffs(events, report.round)
   const deniedEvents = events.filter((e) => e.event === 'decision' && e.action === 'permission_denied')
   const SectionHeading = baseHeadingLevel === 3 ? 'h3' : 'h2'
   const AlertHeading = baseHeadingLevel === 3 ? 'h4' : 'h3'
 
   return (
     <section className="section-block uc04-panel">
-      <div className="tag-group" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-        <SectionHeading style={{ margin: 0 }}>
+      <div className="section-head">
+        <SectionHeading>
           Báo cáo Fact-check (Vòng <span className="num">{report.round}</span>)
         </SectionHeading>
         <div className="tag-group">
@@ -119,42 +94,52 @@ export function FactCheckPanel({
         </div>
       )}
 
-      <div className="card" style={{ marginBottom: '1rem', padding: '0.85rem 1rem' }}>
-        <div className="tag-group" style={{ marginBottom: '0.5rem', alignItems: 'center' }}>
+      <div className="panel ticks" style={{ display: 'grid', gap: 'var(--space-sm)' }}>
+        <div className="tag-group">
           <TraceIcon />
           <strong>Phối hợp Multi-Agent: Writer ↔ Fact-checker</strong>
-          <span className="muted num">({handoffs.length} lượt bàn giao · tối đa 2 vòng sửa)</span>
+          <span className="muted num">
+            {handoffs.length > 0
+              ? `(${handoffs.length} lượt bàn giao · tối đa 2 vòng sửa)`
+              : '(Kiểm định độc lập · 1 lượt)'}
+          </span>
         </div>
-        <ol className="timeline" aria-label="Timeline phối hợp Writer và Fact-checker">
-          {handoffs.map((h, idx) => {
-            const isToChecker = h.toAgent === 'fact_checker'
-            const toneClass = isToChecker
-              ? 'timeline__item--info'
-              : h.blockingCount > 0
-                ? 'timeline__item--warning'
-                : 'timeline__item--success'
-            return (
-              <li key={idx} className={`timeline__item ${toneClass}`}>
-                <span className="timeline__time num">Vòng {h.round}</span>
-                <span className="timeline__icon">
-                  {isToChecker ? <TraceIcon /> : h.blockingCount > 0 ? <AlertIcon /> : <CheckIcon />}
-                </span>
-                <span className="timeline__text">
-                  <strong>{formatAgentLabel(h.fromAgent)}</strong> →{' '}
-                  <strong>{formatAgentLabel(h.toAgent)}</strong>{' '}
-                  <span className="badge">{h.payloadType}</span>{' '}
-                  {isToChecker ? (
-                    <span className="muted">Chuyển bài viết vào context kiểm định độc lập</span>
-                  ) : (
-                    <span className="muted num">
-                      {h.claimsTotal} claim · {h.blockingCount} claim chặn · {h.feedbackCount} phản hồi sửa
-                    </span>
-                  )}
-                </span>
-              </li>
-            )
-          })}
-        </ol>
+        {handoffs.length > 0 ? (
+          <ol className="timeline" aria-label="Timeline phối hợp Writer và Fact-checker">
+            {handoffs.map((h, idx) => {
+              const isToChecker = h.toAgent === 'fact_checker'
+              const toneClass = isToChecker
+                ? 'timeline__item--info'
+                : h.blockingCount > 0
+                  ? 'timeline__item--warning'
+                  : 'timeline__item--success'
+              return (
+                <li key={idx} className={`timeline__item ${toneClass}`}>
+                  <span className="timeline__time num">Vòng {h.round}</span>
+                  <span className="timeline__icon">
+                    {isToChecker ? <TraceIcon /> : h.blockingCount > 0 ? <AlertIcon /> : <CheckIcon />}
+                  </span>
+                  <span className="timeline__text">
+                    <strong>{formatAgentLabel(h.fromAgent)}</strong> →{' '}
+                    <strong>{formatAgentLabel(h.toAgent)}</strong>{' '}
+                    <span className="badge">{h.payloadType}</span>{' '}
+                    {isToChecker ? (
+                      <span className="muted">Chuyển bài viết vào context kiểm định độc lập</span>
+                    ) : (
+                      <span className="muted num">
+                        {h.claimsTotal} claim · {h.blockingCount} claim chặn · {h.feedbackCount} phản hồi sửa
+                      </span>
+                    )}
+                  </span>
+                </li>
+              )
+            })}
+          </ol>
+        ) : (
+          <p className="muted">
+            Chạy kiểm định độc lập trong context cô lập (không qua vòng lặp bàn giao Writer ↔ Fact-checker).
+          </p>
+        )}
       </div>
 
       {blocking.length > 0 ? (

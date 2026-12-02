@@ -1199,7 +1199,7 @@ export default function App() {
 
         {output && tab === 'uc04' && Boolean(output.report) && (
           <div className="results-stage">
-            <FactCheckPanel report={output.report as ClaimReport} />
+            <FactCheckPanel report={output.report as ClaimReport} events={events} />
           </div>
         )}
 

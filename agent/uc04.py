@@ -77,16 +77,14 @@ từng claim bằng cách tra kho tri thức (kb_search) và web (web_search, fe
 Quy tắc:
 - Với MỌI claim trong danh sách (đặc biệt claim có has_number=true), BẮT BUỘC tìm bằng chứng.
 - Chiến lược tra cứu:
-  1) Gọi kb_search trước; nếu claim nhắc cơ quan/tài liệu quốc tế (EPA, LBNL, QCVN tiếng Anh), \
-hãy tìm bằng từ khóa tiếng Anh ngắn (ví dụ: "cool roofs", "heat islands", "white roof 80%", \
-"QCVN 09:2017 R0.min", "2,500 m2"). Với giá/thông số Skyveil, tìm kèm con số hoặc tên dịch vụ.
-  2) Nếu kb_search chưa thấy nguồn Tier A khớp, gọi web_search bằng từ khóa ngắn (2-4 từ).
-  3) Khi web_search trả về URL Tier A/B liên quan (epa.gov, heatisland.lbl.gov, evn.com.vn, \
-policy.asiapacificenergy.org, vnexpress.net...), BẮT BUỘC gọi fetch_url để đọc toàn văn \
+  1) Gọi kb_search trước bằng từ khóa ngắn gọn; nếu claim nhắc cơ quan, tiêu chuẩn hoặc thuật ngữ \
+quốc tế, thử thêm từ khóa tiếng Anh tương ứng. Với thông tin nội bộ của thương hiệu (giá bán, \
+quy cách sản phẩm, dịch vụ), tìm kèm tên sản phẩm hoặc con số cụ thể.
+  2) Nếu kb_search chưa thấy nguồn Tier A/B khớp, gọi web_search bằng từ khóa ngắn (2-4 từ).
+  3) Khi web_search trả về URL uy tín (Tier A/B), BẮT BUỘC gọi fetch_url để đọc toàn văn \
 và trích dẫn NGUYÊN VĂN (exact substring) — KHÔNG được dừng ngay sau web_search.
-- Phản bác (contradicts): Nếu nguồn uy tín ghi số liệu, năm, đơn vị, số bậc hoặc chiều hướng \
-(tăng vs giảm, nóng vs mát) KHÁC với claim (ví dụ claim ghi 2,2–5,9°C nhưng EPA ghi \
-1.2–3.3°C (2.2 to 5.9°F), hoặc claim ghi năm 2020 nhưng QCVN ghi 2017), BẮT BUỘC thêm bằng chứng \
+- Phản bác (contradicts): Nếu nguồn uy tín ghi số liệu, năm, đơn vị (ví dụ °C vs °F, m vs ft), \
+số bậc/ngưỡng hoặc chiều hướng (tăng vs giảm) KHÁC với claim, BẮT BUỘC thêm bằng chứng \
 đó vào evidence với stance="contradicts" và quote nguyên văn câu chứng minh sự sai lệch.
 - Mỗi phần tử evidence PHẢI có chunk_id (nếu lấy từ kb_search), url, trust_tier, quote nguyên \
 văn (chuỗi con chính xác trong nguồn đã đọc), và stance (supports/contradicts). Nếu không tìm \

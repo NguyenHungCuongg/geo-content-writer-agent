@@ -119,6 +119,32 @@ export function deriveUC09State(events: TraceEvent[]): DerivedUC09 {
   }
 }
 
+function factCheckEventsForItem(events: TraceEvent[], itemId: string): TraceEvent[] {
+  let startIdx = -1
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i] as Record<string, unknown>
+    if (e.event === 'node' && e.name === 'fact_check' && e.status === 'start' && e.item_id === itemId) {
+      startIdx = i
+      break
+    }
+  }
+  if (startIdx < 0) return []
+  let endIdx = events.length - 1
+  for (let i = startIdx + 1; i < events.length; i++) {
+    const e = events[i] as Record<string, unknown>
+    if (
+      e.event === 'node' &&
+      e.name === 'fact_check' &&
+      (e.status === 'end' || e.status === 'error') &&
+      e.item_id === itemId
+    ) {
+      endIdx = i
+      break
+    }
+  }
+  return events.slice(startIdx, endIdx + 1)
+}
+
 export function CalendarView({
   runId,
   events,
@@ -193,6 +219,7 @@ export function CalendarView({
   const inspectId = pendingApproval?.item_id ?? selectedItemId
   const inspectArticle = inspectId ? articles[inspectId] : undefined
   const inspectReport = inspectId ? reports[inspectId] : undefined
+  const inspectFactCheckEvents = inspectId ? factCheckEventsForItem(events, inspectId) : []
 
   return (
     <section className="section-block">
@@ -398,7 +425,13 @@ export function CalendarView({
             Xem trước bài [{inspectId}]
             {inspectArticle ? `: ${inspectArticle.outline.title}` : ''}
           </h2>
-          {inspectReport && <FactCheckPanel report={inspectReport} baseHeadingLevel={3} />}
+          {inspectReport && (
+            <FactCheckPanel
+              report={inspectReport}
+              events={inspectFactCheckEvents}
+              baseHeadingLevel={3}
+            />
+          )}
           {inspectArticle && <ArticleView article={inspectArticle} baseHeadingLevel={3} />}
         </div>
       )}

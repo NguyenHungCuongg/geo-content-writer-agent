@@ -73,7 +73,7 @@ Trạng thái: `⬜ Chưa làm` · `🟨 Đang làm` · `✅ Xong` · `⛔ Bị 
 | # | Task | Ticket | Owner | Phụ thuộc | Mục tiêu ngày | Trạng thái | PR / commit |
 |---|---|---|---|---|---|---|---|
 | 0 | Chốt quyết định, roadmap, ticket Phase 3 | [#45](https://github.com/se373agenticengineering/nhom-08/issues/45) | Cả nhóm (@NguyenHungCuongg) | - | 22/11 | ✅ | |
-| 1 | UC-04: bộ 40 claim gán nhãn & Multi-Agent K6 coordination trace | [#46](https://github.com/se373agenticengineering/nhom-08/issues/46) | @LeVong123 | 0 | 27/11 | ✅ | |
+| 1 | UC-04: bộ 40 claim gán nhãn & Multi-Agent K6 coordination trace | [#46](https://github.com/se373agenticengineering/nhom-08/issues/46) | @LeVong123 | 0 | 27/11 | ✅ | [#59](https://github.com/se373agenticengineering/nhom-08/pull/59) |
 | 2 | UC-09: bộ nhớ thương hiệu dài hạn, lọc PII, 2 tool & 2 eval case | [#47](https://github.com/se373agenticengineering/nhom-08/issues/47) | @NguyenHungCuongg | 0 | 27/11 | ✅ | |
 | 3 | UC-03: guardrails tuân thủ (chống bôi nhọ, chữ ẩn) & nối bộ nhớ | [#48](https://github.com/se373agenticengineering/nhom-08/issues/48) | @gooderday1805 | 0, 2 (interface) | 27/11 | ⬜ | |
 | 4 | UC-02: chống prompt/skill injection nâng cao (`check_skill_safety`) & tối ưu RAG | [#49](https://github.com/se373agenticengineering/nhom-08/issues/49) | @senkochi | 0 | 27/11 | ✅ | [#56](https://github.com/se373agenticengineering/nhom-08/pull/56) |
