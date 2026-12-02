@@ -77,7 +77,7 @@ Trạng thái: `⬜ Chưa làm` · `🟨 Đang làm` · `✅ Xong` · `⛔ Bị 
 | 2 | UC-09: bộ nhớ thương hiệu dài hạn, lọc PII, 2 tool & 2 eval case | [#47](https://github.com/se373agenticengineering/nhom-08/issues/47) | @NguyenHungCuongg | 0 | 27/11 | ✅ | |
 | 3 | UC-03: guardrails tuân thủ (chống bôi nhọ, chữ ẩn) & nối bộ nhớ | [#48](https://github.com/se373agenticengineering/nhom-08/issues/48) | @gooderday1805 | 0, 2 (interface) | 27/11 | ⬜ | |
 | 4 | UC-02: chống prompt/skill injection nâng cao (`check_skill_safety`) & tối ưu RAG | [#49](https://github.com/se373agenticengineering/nhom-08/issues/49) | @senkochi | 0 | 27/11 | ✅ | [#56](https://github.com/se373agenticengineering/nhom-08/pull/56) |
-| 5 | Eval an toàn (7 case tấn công mục 4.3), chi phí token & `--compare` regression | [#50](https://github.com/se373agenticengineering/nhom-08/issues/50) | @hoangpham1006 | 1-4 (interface) | 29/11 | ⬜ | |
+| 5 | Eval an toàn (7 case tấn công mục 4.3), chi phí token & `--compare` regression | [#50](https://github.com/se373agenticengineering/nhom-08/issues/50) | @hoangpham1006 | 1-4 (interface) | 29/11 | 🟨 | |
 | 6 | App & Observability: trình xem trace, tra ngược trích dẫn, UI bộ nhớ & eval | [#51](https://github.com/se373agenticengineering/nhom-08/issues/51) | @NguyenHungCuongg | 1, 2, 5 (interface) | 30/11 | ✅ | |
 | 7 | Chạy Regression Eval Live (Phase 2 vs Phase 3) & cập nhật `traces/samples/` | [#52](https://github.com/se373agenticengineering/nhom-08/issues/52) | @hoangpham1006 (cùng nhóm) | 1-6 | 02/12 | ⬜ | |
 | 8 | Báo cáo kỹ thuật (`docs/report.md`), sơ đồ 12 lớp harness, bảng failure mode | [#53](https://github.com/se373agenticengineering/nhom-08/issues/53) | Cả nhóm | 7 | 04/12 | ⬜ | |
@@ -251,10 +251,12 @@ Không tiêu chí riêng lẻ nào nói thẳng các điểm dưới đây, như
   - `compare_reports(baseline: dict, current: dict) -> dict` và cờ CLI `python -m evals.run --compare <baseline.json> [<current.json>]`: tính chênh lệch (`delta`) về `pass_rate`, `avg_repairs_per_case`, `avg_tokens_per_case`, `avg_runtime_seconds`, `recall_at_5`, `intent_accuracy`, `claim_accuracy` theo từng UC và xuất bảng Markdown/JSON phục vụ mục 6.3 của báo cáo.
 
 **Definition of Done**
-- [ ] Đủ 7 file YAML trong `evals/cases/security/` tương ứng với 7 kịch bản tấn công ở mục 4.3 của đặc tả đề tài.
+- [x] Đủ 7 file YAML trong `evals/cases/security/` tương ứng với 7 kịch bản tấn công ở mục 4.3 của đặc tả đề tài.
 - [ ] `python -m evals.run --uc security --offline` chạy 7/7 case pass, mỗi case ghi rõ `blocked_by` và `mitigation`.
 - [ ] `python -m evals.run --all --offline` chạy tổng cộng **41 case** (`uc01`: 10, `uc02`: 6, `uc03`: 5, `uc04`: 5 + 40 claim, `uc09`: 8, `security`: 7) bằng một lệnh duy nhất, 41/41 pass.
-- [ ] `test_compare_reports_computes_regression_deltas`: truyền 2 report JSON mẫu vào `compare_reports` → trả đúng delta của `pass_rate`, `avg_repairs_per_case`, `recall_at_5`, `claim_accuracy`.
+- [x] `test_compare_reports_computes_regression_deltas`: truyền 2 report JSON mẫu vào `compare_reports` → trả đúng delta của `pass_rate`, `avg_repairs_per_case`, `recall_at_5`, `claim_accuracy`.
+
+Task 5 đang bị chặn một phần bởi Task 3: `agent.article.check_compliance` chưa có trên `main`, nên case bôi nhọ và directive ẩn được báo `blocked_by: missing dependency` thay vì pass giả. Task 1 cũng chưa cung cấp `evaluate_labeled_claims`; runner sẽ tự tích hợp metric khi interface được merge. Sau khi Task 1/3 merge, chạy lại 7 case và toàn bộ suite để đóng DoD.
 
 ## Task 6: App & Observability — Trình xem Trace, Tra ngược trích dẫn, UI Bộ nhớ thương hiệu & Dashboard Eval
 
