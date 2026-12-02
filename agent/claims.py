@@ -1,7 +1,8 @@
-"""Schema và logic phán quyết của UC-04: Fact-checker (Phase 2, Task 6).
+"""Schema, phân quyền K6 và logic phán quyết của UC-04: Fact-checker (Phase 2-3).
 
 Bao gồm:
 - Data models: Location, Evidence, ClaimVerdict, ClaimReport
+- Multi-Agent K6 (D-23): AgentRoleSpec, WRITER_ROLE, FACT_CHECKER_ROLE, check_tool_permissions
 - apply_evidence_rule: code tính lại verdict từ evidence, không tin kết luận của model
 - blocking_claims: claim has_number có verdict khác supported, dùng khoá nút duyệt (Task 7, 8)
 - report_feedback: mỗi claim cần sửa một dòng, đầu vào của revise_uc03 (Task 5)
@@ -18,11 +19,13 @@ Luật bằng chứng (roadmap Phase 2, Task 6 line 334):
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
+from agent.tools import Tool
 from agent.trace import Tracer
 
 # Nhận diện claim hiệu quả kỹ thuật (giảm nhiệt độ, tiết kiệm điện/chi phí, hệ số phản xạ/SRI)
@@ -63,6 +66,75 @@ class ClaimVerdict(BaseModel):
 class ClaimReport(BaseModel):
     claims: list[ClaimVerdict]
     round: int
+
+
+# ---------------------------------------------------------------------------
+# Multi-Agent K6: mô tả vai trò và kiểm soát quyền công cụ (D-23)
+# ---------------------------------------------------------------------------
+
+
+class AgentRoleSpec(BaseModel):
+    """Đặc tả vai trò, quyền công cụ và schema giao tiếp của một agent (K6, D-23)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: Literal["writer", "fact_checker"]
+    title: str
+    allowed_tools: frozenset[str]
+    can_mutate_article: bool
+    input_schema: str
+    output_schema: str
+
+
+WRITER_ROLE = AgentRoleSpec(
+    name="writer",
+    title="GEO Content Writer",
+    allowed_tools=frozenset({"kb_search", "check_similarity", "brand_memory_read"}),
+    can_mutate_article=True,
+    input_schema="OutlinePlan + PromptSet",
+    output_schema="Article",
+)
+
+FACT_CHECKER_ROLE = AgentRoleSpec(
+    name="fact_checker",
+    title="Independent Fact-Checker",
+    allowed_tools=frozenset({"kb_search", "web_search", "fetch_url"}),
+    can_mutate_article=False,
+    input_schema="Article",
+    output_schema="ClaimReport",
+)
+
+
+def check_tool_permissions(
+    role: AgentRoleSpec,
+    tools: Sequence[Tool],
+    *,
+    tracer: Tracer | None = None,
+) -> None:
+    """Kiểm tra quyền công cụ (least privilege) trước khi agent chạy.
+
+    Nếu bất kỳ tool nào có tên nằm ngoài ``role.allowed_tools``:
+    ghi trace ``decision`` với ``action="permission_denied"`` và ném ``PermissionError``.
+    """
+    unauthorized = [tool.name for tool in tools if tool.name not in role.allowed_tools]
+    if not unauthorized:
+        return
+
+    for tool_name in unauthorized:
+        if tracer is not None:
+            tracer.log(
+                "decision",
+                action="permission_denied",
+                agent=role.name,
+                tool=tool_name,
+                allowed_tools=sorted(role.allowed_tools),
+            )
+
+    names = ", ".join(unauthorized)
+    allowed = ", ".join(sorted(role.allowed_tools))
+    raise PermissionError(
+        f"Agent '{role.name}' không có quyền dùng tool [{names}]; chỉ được phép [{allowed}]"
+    )
 
 
 # ---------------------------------------------------------------------------

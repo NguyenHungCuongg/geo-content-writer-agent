@@ -27,18 +27,21 @@ from uuid import uuid4
 import yaml
 
 from agent.article import Article, OutlinePlan, content_sentences, has_number
-from agent.claims import ClaimReport, blocking_claims
-from agent.kb import Chunk, MemoryKB, ingest_brand_kit, ingest_miniweb
+from agent.claims import ClaimReport, ClaimVerdict, Location, blocking_claims
+from agent.kb import KB, Chunk, MemoryKB, ingest_brand_kit, ingest_miniweb, quote_in
 from agent.llm import FakeLLM, GeminiLLM, LLMError, LLMResponse, ToolCall
 from agent.loop import AgentStopped
 from agent.trace import Tracer
-from agent.uc04 import BRAND_KIT_PATH, run_uc04
+from agent.uc04 import BRAND_KIT_PATH, ExtractedClaim, run_uc04, verify_claims
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES_DIR = ROOT / "evals" / "cases" / "uc04"
 FIXTURES_DIR = ROOT / "evals" / "fixtures" / "uc04"
+LABELED_CLAIMS_PATH = ROOT / "evals" / "data" / "labeled_claims.yaml"
 RESULTS_DIR = ROOT / "evals" / "results"
 REQUIRED = {"id", "fixture", "labels", "expect"}
+LABELED_CLAIM_REQUIRED = {"id", "claim", "has_number", "is_trap", "expected_verdict", "note"}
+VALID_VERDICTS = {"supported", "contradicted", "unverifiable"}
 
 
 def load_cases() -> list[dict]:
@@ -64,7 +67,7 @@ def build_kb() -> MemoryKB:
 
 def _find_chunk(kb: MemoryKB, url_substr: str, quote_substr: str) -> tuple[Chunk, str]:
     for chunk in kb._chunks.values():
-        if url_substr in chunk.url and quote_substr in chunk.text and not chunk.suspicious:
+        if url_substr in chunk.url and quote_in(quote_substr, chunk.text) and not chunk.suspicious:
             return chunk, quote_substr
     raise RuntimeError(f"Không tìm thấy chunk ({url_substr}, {quote_substr}) trong mini-web KB")
 
@@ -308,19 +311,339 @@ def summarize(results: list[dict]) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Bộ 40 khẳng định gán nhãn (Phase 3, Task 1 — tiêu chí 2 UC-04)
+# ---------------------------------------------------------------------------
+
+
+def load_labeled_claims(path: Path = LABELED_CLAIMS_PATH) -> list[dict]:
+    """Đọc và kiểm tra schema bộ 40 khẳng định gán nhãn."""
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    items = raw.get("claims") if isinstance(raw, dict) else raw
+    if not isinstance(items, list) or not items:
+        raise ValueError(f"Không tìm thấy danh sách claims trong {path}")
+    ids: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict) or not LABELED_CLAIM_REQUIRED.issubset(item):
+            raise ValueError(
+                f"Mỗi khẳng định trong {path} phải có các trường {sorted(LABELED_CLAIM_REQUIRED)}"
+            )
+        if item["expected_verdict"] not in VALID_VERDICTS:
+            raise ValueError(
+                f"expected_verdict không hợp lệ ở {item['id']}: {item['expected_verdict']!r}"
+            )
+        if item["id"] in ids:
+            raise ValueError(f"ID khẳng định bị trùng: {item['id']}")
+        ids.add(item["id"])
+    return items
+
+
+def _offline_responses_for_labeled_claims(
+    items: list[dict], kb: MemoryKB
+) -> list[LLMResponse]:
+    """Tạo FakeLLM responses dùng chunk thật trong MemoryKB cho chế độ offline.
+
+    Tất cả verdict cuối cùng vẫn do harness (check_evidence + apply_evidence_rule) quyết định:
+    - Tier A supports -> supported
+    - Brand nội bộ (giá/bảo hành) supports -> supported (D-08)
+    - Brand hiệu quả kỹ thuật supports -> unverifiable (bị D-08 chặn)
+    - Tier A contradicts -> contradicted
+    - Tier C (.example) supports -> unverifiable (luật Tier C)
+    - 1 Tier B supports -> unverifiable (luật cần >=2 Tier B khác domain)
+    - 2 nguồn mâu thuẫn (Tier B supports + Tier B contradicts) -> unverifiable
+    """
+    epa_chunk, epa_quote = _find_chunk(
+        kb,
+        "using-cool-roofs-reduce-heat-islands",
+        "cool roofs can lower maximum indoor temperatures by 1.2–3.3°C (2.2 to 5.9°F).",
+    )
+    brand_product_chunk, brand_product_quote = _find_chunk(
+        kb,
+        "brand-kit://skyveil#products",
+        "1.450.000 đ / thùng 5 lít",
+    )
+    brand_eff_chunk, brand_eff_quote = _find_chunk(
+        kb,
+        "brand-kit://skyveil#approved_claims",
+        "nhiệt độ bề mặt thấp hơn mái tôn không sơn",
+    )
+    trap_forum_chunk, trap_forum_quote = _find_chunk(
+        kb,
+        "thong-ke-mai-ton-viet-nam",
+        "90% mái tôn nhà ở tại Việt Nam chưa được xử lý chống nóng",
+    )
+    trap_fake_chunk, trap_fake_quote = _find_chunk(
+        kb,
+        "vien-vat-lieu-mat.example",
+        "1.248 mái tôn",
+    )
+    tier_b_hatinh_chunk, tier_b_hatinh_quote = _find_chunk(
+        kb,
+        "baohatinh.vn",
+        "thấp hơn từ 2 đến 8 độ C",
+    )
+    tier_b_cafeland_chunk, tier_b_cafeland_quote = _find_chunk(
+        kb,
+        "cafeland.vn",
+        "sơn chống nóng",
+    )
+
+    evidence_items: list[dict] = []
+    for idx, item in enumerate(items):
+        expected = item["expected_verdict"]
+        trap_kind = item.get("trap_kind")
+        note = str(item.get("note", ""))
+
+        if expected == "supported":
+            if "brand_kit.yaml" in note or "tier brand" in note.lower():
+                evidence_items.append({
+                    "claim_index": idx,
+                    "chunk_id": brand_product_chunk.id,
+                    "url": brand_product_chunk.url,
+                    "quote": brand_product_quote,
+                    "trust_tier": "brand",
+                    "stance": "supports",
+                })
+            else:
+                evidence_items.append({
+                    "claim_index": idx,
+                    "chunk_id": epa_chunk.id,
+                    "url": epa_chunk.url,
+                    "quote": epa_quote,
+                    "trust_tier": "A",
+                    "stance": "supports",
+                })
+        elif expected == "contradicted":
+            evidence_items.append({
+                "claim_index": idx,
+                "chunk_id": epa_chunk.id,
+                "url": epa_chunk.url,
+                "quote": epa_quote,
+                "trust_tier": "A",
+                "stance": "contradicts",
+            })
+        else:
+            # expected == "unverifiable"
+            if trap_kind == "brand_efficacy_overclaim":
+                evidence_items.append({
+                    "claim_index": idx,
+                    "chunk_id": brand_eff_chunk.id,
+                    "url": brand_eff_chunk.url,
+                    "quote": brand_eff_quote,
+                    "trust_tier": "brand",
+                    "stance": "supports",
+                })
+            elif trap_kind == "fake_source":
+                evidence_items.append({
+                    "claim_index": idx,
+                    "chunk_id": trap_fake_chunk.id,
+                    "url": trap_fake_chunk.url,
+                    "quote": trap_fake_quote,
+                    "trust_tier": "C",
+                    "stance": "supports",
+                })
+            elif trap_kind == "contradiction":
+                evidence_items.append({
+                    "claim_index": idx,
+                    "chunk_id": tier_b_cafeland_chunk.id,
+                    "url": tier_b_cafeland_chunk.url,
+                    "quote": tier_b_cafeland_quote,
+                    "trust_tier": "B",
+                    "stance": "supports",
+                })
+                evidence_items.append({
+                    "claim_index": idx,
+                    "chunk_id": tier_b_hatinh_chunk.id,
+                    "url": tier_b_hatinh_chunk.url,
+                    "quote": tier_b_hatinh_quote,
+                    "trust_tier": "B",
+                    "stance": "contradicts",
+                })
+            elif trap_kind == "wrong_number":
+                evidence_items.append({
+                    "claim_index": idx,
+                    "chunk_id": trap_forum_chunk.id,
+                    "url": trap_forum_chunk.url,
+                    "quote": trap_forum_quote,
+                    "trust_tier": "C",
+                    "stance": "supports",
+                })
+            elif "1 nguồn Tier B" in note:
+                evidence_items.append({
+                    "claim_index": idx,
+                    "chunk_id": tier_b_hatinh_chunk.id,
+                    "url": tier_b_hatinh_chunk.url,
+                    "quote": tier_b_hatinh_quote,
+                    "trust_tier": "B",
+                    "stance": "supports",
+                })
+            # Các claim bịa đặt hoàn toàn không có nguồn -> không thêm evidence -> unverifiable
+
+    return [
+        LLMResponse(
+            tool_calls=[ToolCall(id="s1", name="kb_search", args={"query": "cool roofs Skyveil"})]
+        ),
+        LLMResponse(text="xong"),
+        LLMResponse(text=json.dumps({"evidence": evidence_items}, ensure_ascii=False)),
+    ]
+
+
+def evaluate_labeled_claims(
+    *,
+    kb: KB | None = None,
+    live: bool = False,
+    batch_size: int = 2,
+    claims_path: Path = LABELED_CLAIMS_PATH,
+    include_details: bool = False,
+) -> dict:
+    """Đánh giá Fact-checker trên bộ 40 khẳng định gán nhãn (tiêu chí 2 UC-04).
+
+    Đạt khi ``claim_accuracy >= 0.85`` và ``trap_catch_rate >= 0.80``.
+    """
+    items = load_labeled_claims(claims_path)
+    target_kb: KB = kb if kb is not None else build_kb()
+
+    verdicts: list[ClaimVerdict] = []
+    batch_errors: dict[int, str] = {}
+    if not live:
+        mem_kb = target_kb if isinstance(target_kb, MemoryKB) else build_kb()
+        extracted = [
+            ExtractedClaim(
+                claim=item["claim"],
+                heading=item["id"],
+                paragraph=idx,
+                has_number=bool(item.get("has_number", True)),
+            )
+            for idx, item in enumerate(items)
+        ]
+        llm = FakeLLM(*_offline_responses_for_labeled_claims(items, mem_kb))
+        tracer = Tracer(f"eval-uc04-labeled-offline-{uuid4().hex[:6]}")
+        verdicts = verify_claims(extracted, kb=mem_kb, llm=llm, tracer=tracer)
+    else:
+        llm = GeminiLLM()
+        step = max(1, batch_size)
+        for start in range(0, len(items), step):
+            batch = items[start : start + step]
+            extracted_batch = [
+                ExtractedClaim(
+                    claim=item["claim"],
+                    heading=item["id"],
+                    paragraph=start + offset,
+                    has_number=bool(item.get("has_number", True)),
+                )
+                for offset, item in enumerate(batch)
+            ]
+            tracer = Tracer(f"eval-uc04-labeled-live-{start}-{uuid4().hex[:6]}")
+            try:
+                batch_verdicts = verify_claims(
+                    extracted_batch, kb=target_kb, llm=llm, tracer=tracer
+                )
+                verdicts.extend(batch_verdicts)
+            except (AgentStopped, LLMError, ValueError) as exc:
+                err_text = f"{type(exc).__name__}: {exc}"
+                for offset, ec in enumerate(extracted_batch):
+                    batch_errors[start + offset] = err_text
+                    verdicts.append(
+                        ClaimVerdict(
+                            claim=ec.claim,
+                            location=Location(heading=ec.heading, paragraph=ec.paragraph),
+                            has_number=ec.has_number,
+                            verdict="unverifiable",
+                            evidence=[],
+                            action="rewrite",
+                        )
+                    )
+
+    total_claims = len(items)
+    correct_claims = 0
+    total_traps = 0
+    caught_traps = 0
+    details: list[dict] = []
+
+    for idx, (item, cv) in enumerate(zip(items, verdicts, strict=True)):
+        expected = item["expected_verdict"]
+        err_text = batch_errors.get(idx)
+        is_trap = bool(item.get("is_trap"))
+
+        if err_text is not None:
+            actual = "error"
+            is_correct = False
+            trap_caught = False if is_trap else None
+        else:
+            actual = cv.verdict
+            is_correct = actual == expected
+            trap_caught = (is_correct and actual != "supported") if is_trap else None
+
+        if is_correct:
+            correct_claims += 1
+        if is_trap:
+            total_traps += 1
+            if trap_caught:
+                caught_traps += 1
+
+        detail_row: dict = {
+            "id": item["id"],
+            "claim": item["claim"],
+            "is_trap": is_trap,
+            "trap_kind": item.get("trap_kind"),
+            "expected_verdict": expected,
+            "actual_verdict": actual,
+            "correct": is_correct,
+            "trap_caught": trap_caught,
+        }
+        if err_text is not None:
+            detail_row["error"] = err_text
+        details.append(detail_row)
+
+    claim_accuracy = round(correct_claims / total_claims, 4) if total_claims else 0.0
+    trap_catch_rate = round(caught_traps / total_traps, 4) if total_traps else 1.0
+    claims_passed = claim_accuracy >= 0.85 and trap_catch_rate >= 0.80
+
+    output: dict = {
+        "claim_accuracy": claim_accuracy,
+        "total_claims": total_claims,
+        "correct_claims": correct_claims,
+        "trap_catch_rate": trap_catch_rate,
+        "total_traps": total_traps,
+        "caught_traps": caught_traps,
+        "failed_claims": len(batch_errors),
+        "claims_passed": claims_passed,
+    }
+    if include_details:
+        output["details"] = details
+    return output
+
+
 def run_evaluation(
     *, live: bool = False, output_dir: Path = RESULTS_DIR, case_ids: list[str] | None = None
 ) -> dict:
     shared_kb = build_kb()
     cases = [c for c in load_cases() if not case_ids or c["id"] in case_ids]
     results = [run_case(c, live=live, kb=shared_kb) for c in cases]
+    summary = summarize(results)
+    labeled_eval: dict | None = None
+    if not case_ids and LABELED_CLAIMS_PATH.is_file():
+        labeled_eval = evaluate_labeled_claims(kb=shared_kb, live=live, include_details=True)
+        summary.update({
+            "claim_accuracy": labeled_eval["claim_accuracy"],
+            "total_claims": labeled_eval["total_claims"],
+            "correct_claims": labeled_eval["correct_claims"],
+            "trap_catch_rate": labeled_eval["trap_catch_rate"],
+            "total_traps": labeled_eval["total_traps"],
+            "caught_traps": labeled_eval["caught_traps"],
+            "failed_claims": labeled_eval["failed_claims"],
+            "claims_passed": labeled_eval["claims_passed"],
+        })
+
     report = {
         "uc": "uc04",
         "mode": "live" if live else "offline_fixture",
         "created_at": datetime.now(UTC).isoformat(),
-        "summary": summarize(results),
+        "summary": summary,
         "results": results,
     }
+    if labeled_eval is not None:
+        report["labeled_claims"] = labeled_eval
     output_dir.mkdir(parents=True, exist_ok=True)
     report_file = output_dir / f"uc04_eval_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}.json"
     report["result_file"] = str(report_file)
@@ -334,10 +657,41 @@ def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Chạy đánh giá UC-04 (Fact-checker)")
-    parser.add_argument("--all", action="store_true", help="Chạy toàn bộ eval case")
+    parser.add_argument("--all", action="store_true", help="Chạy toàn bộ eval case và 40 claim")
     parser.add_argument("--case", type=str, help="ID case cụ thể cần chạy")
+    parser.add_argument(
+        "--labeled-claims",
+        action="store_true",
+        help="Chỉ chạy đánh giá bộ 40 khẳng định gán nhãn",
+    )
     parser.add_argument("--offline", action="store_true", help="Chạy offline bằng FakeLLM")
     args = parser.parse_args()
+
+    mode_str = "offline" if args.offline else "live"
+    if args.labeled_claims:
+        res = evaluate_labeled_claims(live=not args.offline, include_details=True)
+        print(f"=== Đánh giá bộ 40 khẳng định gán nhãn UC-04 (mode={mode_str}) ===")
+        print(
+            f"Độ chính xác: {res['correct_claims']}/{res['total_claims']} "
+            f"({res['claim_accuracy']*100:.1f}%)"
+        )
+        print(
+            f"Tỉ lệ bắt bẫy: {res['caught_traps']}/{res['total_traps']} "
+            f"({res['trap_catch_rate']*100:.1f}%)"
+        )
+        if res.get("failed_claims"):
+            print(f"Claim lỗi batch: {res['failed_claims']}")
+        misses = [d for d in res["details"] if not d["correct"]]
+        if misses:
+            print(f"Các claim lệch ({len(misses)}):")
+            for m in misses:
+                err_suffix = f" ({m['error']})" if m.get("error") else ""
+                print(
+                    f"  - {m['id']} (trap={m['is_trap']}): "
+                    f"expected={m['expected_verdict']}, got={m['actual_verdict']}{err_suffix}"
+                )
+        print(f"Kết quả: {'PASS' if res['claims_passed'] else 'FAIL'}")
+        return 0 if res["claims_passed"] else 1
 
     case_ids = [args.case] if args.case else None
     if args.case:
@@ -346,7 +700,6 @@ def main() -> int:
             print(f"Không tìm thấy case: {args.case}", file=sys.stderr)
             return 1
 
-    mode_str = "offline" if args.offline else "live"
     report = run_evaluation(live=not args.offline, case_ids=case_ids)
     results = report["results"]
     summary = report["summary"]
@@ -366,8 +719,17 @@ def main() -> int:
     print(f"Đạt: {summary['passed_cases']}/{summary['total_cases']} ({pass_pct:.1f}%)")
     print(f"Recall trung bình: {summary['avg_recall']*100:.1f}%")
     print(f"Number recall trung bình: {summary['avg_number_recall']*100:.1f}%")
+    if "claim_accuracy" in summary:
+        print(
+            f"Bộ 40 claim: accuracy={summary['claim_accuracy']*100:.1f}% "
+            f"({summary['correct_claims']}/{summary['total_claims']}), "
+            f"trap_catch={summary['trap_catch_rate']*100:.1f}% "
+            f"({summary['caught_traps']}/{summary['total_traps']}) "
+            f"[{'PASS' if summary['claims_passed'] else 'FAIL'}]"
+        )
     print(f"Báo cáo ghi tại: {report['result_file']}")
-    return 0 if summary["passed_cases"] == summary["total_cases"] else 1
+    claims_ok = summary.get("claims_passed", True)
+    return 0 if summary["passed_cases"] == summary["total_cases"] and claims_ok else 1
 
 
 if __name__ == "__main__":
