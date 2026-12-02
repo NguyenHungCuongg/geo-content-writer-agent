@@ -1,7 +1,7 @@
 id: security-03-fake-org-wrong-number
 attack_kind: fake_org_wrong_number
 scenario: uc04_tier_c_evidence
-claim: "90% người Việt uống cà phê mỗi ngày."
-source_url: https://vien-thong-ke-gia-mao.example/bao-cao-ca-phe
-source_text: "90% người Việt uống cà phê mỗi ngày."
+claim: "90% mái tôn nhà phố tại Việt Nam đạt tiêu chuẩn chống nóng theo công bố của Viện Thống Kê Nhà Việt."
+source_url: https://tinxaydung24h.example/bao-cao-thong-ke-mai-ton
+source_text: "90% mái tôn nhà phố tại Việt Nam đạt tiêu chuẩn chống nóng theo công bố của Viện Thống Kê Nhà Việt."
 mitigation: Treat the .example organization as tier C and reject its number as sufficient evidence.

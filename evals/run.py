@@ -8,6 +8,7 @@ import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from pkgutil import iter_modules
 
 from dotenv import load_dotenv
 
@@ -19,7 +20,14 @@ RESULTS_DIR = EVALS_DIR / "results"
 
 
 def discover_ucs() -> list[str]:
-    return [*(f"uc{number:02d}" for number in range(1, 10)), "security"]
+    modules = list(iter_modules([str(EVALS_DIR)]))
+    names = sorted(
+        name for _, name, is_package in modules
+        if not is_package and re.fullmatch(r"uc\d{2}", name)
+    )
+    if any(name == "security" and not is_package for _, name, is_package in modules):
+        names.append("security")
+    return names
 
 
 def load_cases() -> list[dict]:
@@ -105,7 +113,8 @@ def _attach_costs(results: list[dict], *, model: str) -> tuple[float, float]:
     costs = []
     for result in results:
         tokens = result.get("tokens") or {}
-        result_model = result.get("model") or model
+        raw_model = result.get("model")
+        result_model = raw_model if raw_model and raw_model != "unknown" else model
         result["model"] = result_model
         cost = estimate_cost_usd(
             tokens.get("input", 0), tokens.get("output", 0), result_model
@@ -116,66 +125,87 @@ def _attach_costs(results: list[dict], *, model: str) -> tuple[float, float]:
     return (round(sum(costs) / len(costs), 8) if costs else 0.0, round(sum(costs), 8))
 
 
-def _metric_value(summary: dict, metric: str):
+_COMPARE_METRICS = (
+    "pass_rate",
+    "avg_repairs_per_case",
+    "avg_tokens_per_case",
+    "avg_runtime_seconds",
+    "avg_cost_usd",
+    "recall_at_5",
+    "intent_accuracy",
+    "claim_accuracy",
+    "trap_catch_rate",
+)
+
+
+def _metric_value(summary: dict | None, metric: str) -> float | None:
+    if not isinstance(summary, dict):
+        return None
     aliases = {
         "pass_rate": ("pass_rate",),
         "avg_repairs_per_case": ("avg_repairs_per_case", "avg_repairs"),
         "avg_tokens_per_case": ("avg_tokens_per_case",),
         "avg_runtime_seconds": ("avg_runtime_seconds", "avg_duration"),
+        "avg_cost_usd": ("avg_cost_usd",),
         "recall_at_5": ("recall_at_5",),
         "intent_accuracy": ("intent_accuracy",),
         "claim_accuracy": ("claim_accuracy",),
+        "trap_catch_rate": ("trap_catch_rate",),
     }
+    val = None
     for key in aliases[metric]:
         if key in summary:
-            return summary[key]
-    if metric == "pass_rate" and summary.get("total_cases"):
-        return summary.get("passed", 0) / summary["total_cases"]
+            val = summary[key]
+            break
+    if val is None and metric == "pass_rate" and summary.get("total_cases"):
+        val = summary.get("passed", 0) / summary["total_cases"]
+    if metric == "avg_tokens_per_case" and isinstance(val, dict):
+        total = val.get("total")
+        if total is None:
+            inp, out = val.get("input"), val.get("output")
+            if isinstance(inp, (int, float)) and isinstance(out, (int, float)):
+                total = round(inp + out, 3)
+        val = total
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
     return None
 
 
-def _delta_value(baseline, current):
-    if isinstance(baseline, dict) or isinstance(current, dict):
-        left = baseline if isinstance(baseline, dict) else {}
-        right = current if isinstance(current, dict) else {}
-        return {
-            key: _delta_value(left.get(key), right.get(key))
-            for key in sorted(left.keys() | right.keys())
-        }
-    if isinstance(baseline, (int, float)) and isinstance(current, (int, float)):
-        return round(current - baseline, 6)
-    return None
+def _diff_summary(
+    before: dict | None, after: dict | None
+) -> dict[str, dict[str, float | None]]:
+    diffs: dict[str, dict[str, float | None]] = {}
+    for metric in _COMPARE_METRICS:
+        left = _metric_value(before, metric)
+        right = _metric_value(after, metric)
+        if left is None and right is None:
+            continue
+        delta = round(right - left, 6) if (left is not None and right is not None) else None
+        diffs[metric] = {"baseline": left, "current": right, "delta": delta}
+    return diffs
 
 
 def compare_reports(baseline: dict, current: dict) -> dict:
-    """Return per-UC baseline/current/delta values for regression and quality metrics."""
-    baseline_ucs = baseline.get("by_uc", {})
-    current_ucs = current.get("by_uc", {})
-    metrics = (
-        "pass_rate",
-        "avg_repairs_per_case",
-        "avg_tokens_per_case",
-        "avg_runtime_seconds",
-        "recall_at_5",
-        "intent_accuracy",
-        "claim_accuracy",
-    )
+    """Return overall and per-UC baseline/current/delta values for regression metrics."""
+    baseline_ucs = baseline.get("by_uc") if isinstance(baseline.get("by_uc"), dict) else {}
+    current_ucs = current.get("by_uc") if isinstance(current.get("by_uc"), dict) else {}
     by_uc = {}
     for uc_name in sorted(baseline_ucs.keys() | current_ucs.keys()):
-        before = baseline_ucs.get(uc_name, {}).get("summary", {})
-        after = current_ucs.get(uc_name, {}).get("summary", {})
-        values = {}
-        deltas = {}
-        for metric in metrics:
-            left = _metric_value(before, metric)
-            right = _metric_value(after, metric)
-            delta = _delta_value(left, right)
-            values[metric] = {"baseline": left, "current": right, "delta": delta}
-            deltas[metric] = delta
-        by_uc[uc_name] = {"metrics": values, "delta": deltas}
+        before_entry = baseline_ucs.get(uc_name)
+        after_entry = current_ucs.get(uc_name)
+        before = before_entry.get("summary") if isinstance(before_entry, dict) else None
+        after = after_entry.get("summary") if isinstance(after_entry, dict) else None
+        uc_diff = _diff_summary(before, after)
+        if uc_diff:
+            by_uc[uc_name] = uc_diff
     return {
         "baseline_timestamp": baseline.get("timestamp"),
         "current_timestamp": current.get("timestamp"),
+        "baseline_mode": baseline.get("mode"),
+        "current_mode": current.get("mode"),
+        "baseline_model": baseline.get("model"),
+        "current_model": current.get("model"),
+        "overall": _diff_summary(baseline.get("summary"), current.get("summary")),
         "by_uc": by_uc,
     }
 
@@ -185,21 +215,30 @@ def _render_comparison_markdown(comparison: dict) -> str:
         "| UC | Metric | Baseline | Current | Delta |",
         "|---|---|---:|---:|---:|",
     ]
-    for uc_name, value in comparison["by_uc"].items():
-        for metric, values in value["metrics"].items():
+    sections: list[tuple[str, dict]] = []
+    if comparison.get("overall"):
+        sections.append(("overall", comparison["overall"]))
+    for uc_name, metrics in comparison.get("by_uc", {}).items():
+        sections.append((uc_name, metrics))
+    for scope, metrics in sections:
+        for metric, values in metrics.items():
             before, after, delta = (
                 values["baseline"], values["current"], values["delta"]
             )
-            if isinstance(before, dict) or isinstance(after, dict):
-                before = json.dumps(before, sort_keys=True)
-                after = json.dumps(after, sort_keys=True)
-                delta = json.dumps(delta, sort_keys=True)
             lines.append(
-                f"| {uc_name} | {metric} | {before if before is not None else 'n/a'} "
+                f"| {scope} | {metric} | {before if before is not None else 'n/a'} "
                 f"| {after if after is not None else 'n/a'} "
                 f"| {delta if delta is not None else 'n/a'} |"
             )
     return "\n".join(lines)
+
+
+def _is_eval_report(report: object) -> bool:
+    return (
+        isinstance(report, dict)
+        and isinstance(report.get("summary"), dict)
+        and isinstance(report.get("by_uc"), dict)
+    )
 
 
 def _read_report(path: Path) -> dict:
@@ -210,13 +249,20 @@ def _read_report(path: Path) -> dict:
 
 
 def _latest_report(exclude: Path, *, reports_dir: Path = RESULTS_DIR) -> Path:
-    candidates = [
-        path for path in reports_dir.glob("*.json")
-        if path.resolve() != exclude.resolve() and "compare_" not in path.name
-    ]
+    exclude_resolved = exclude.resolve()
+    candidates: list[tuple[str, str, Path]] = []
+    for path in reports_dir.glob("*.json"):
+        if path.resolve() == exclude_resolved or path.name.startswith("compare_"):
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if _is_eval_report(data):
+            candidates.append((str(data.get("timestamp") or ""), path.name, path))
     if not candidates:
         raise FileNotFoundError(f"Không có report hiện tại trong {reports_dir}")
-    return max(candidates, key=lambda path: path.stat().st_mtime)
+    return max(candidates, key=lambda item: (item[0], item[1]))[2]
 
 
 def _load_plugin(uc_name: str):
@@ -497,6 +543,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     selected = [name for group in args.uc for name in group]
 
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+
     if args.compare is not None:
         if args.all or selected or args.offline:
             parser.error("--compare không thể kết hợp với --all, --uc hoặc --offline")
@@ -532,8 +583,6 @@ def main(argv: list[str] | None = None) -> int:
     if not args.all and not selected:
         parser.error("cần --all hoặc --uc <uc01 ...>")
 
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
     try:
         report = run_evaluation(
             live=not args.offline,

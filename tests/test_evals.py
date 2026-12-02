@@ -67,56 +67,87 @@ def test_intent_labels_have_balanced_counts_and_score_accuracy():
 
 
 def test_discover_ucs_includes_security_plugin():
-    assert discover_ucs() == [*(f"uc{number:02d}" for number in range(1, 10)), "security"]
+    assert discover_ucs() == ["uc01", "uc02", "uc03", "uc04", "uc09", "security"]
 
 
 def test_compare_reports_computes_regression_deltas():
     baseline = {
         "timestamp": "baseline",
+        "mode": "live",
+        "model": "gemini-2.5-flash",
+        "summary": {
+            "pass_rate": 0.75,
+            "avg_repairs_per_case": 0.5,
+            "avg_tokens_per_case": {"input": 100, "output": 50, "total": 150},
+            "avg_runtime_seconds": 3.0,
+            "avg_cost_usd": 0.002,
+        },
         "by_uc": {
             "uc02": {"summary": {
                 "pass_rate": 0.6,
                 "avg_repairs_per_case": 0.4,
                 "avg_tokens_per_case": {"input": 100, "output": 50},
                 "avg_runtime_seconds": 2.5,
+                "avg_cost_usd": 0.001,
                 "recall_at_5": 0.65,
             }},
-            "uc04": {"summary": {"claim_accuracy": 0.7}},
+            "uc04": {"summary": {"claim_accuracy": 0.7, "trap_catch_rate": 0.75}},
         },
     }
     current = {
         "timestamp": "current",
+        "mode": "live",
+        "model": "gemini-2.5-flash",
+        "summary": {
+            "pass_rate": 0.95,
+            "avg_repairs_per_case": 0.2,
+            "avg_tokens_per_case": {"input": 120, "output": 40, "total": 160},
+            "avg_runtime_seconds": 2.0,
+            "avg_cost_usd": 0.0015,
+        },
         "by_uc": {
             "uc02": {"summary": {
                 "pass_rate": 0.8,
                 "avg_repairs_per_case": 0.1,
                 "avg_tokens_per_case": {"input": 120, "output": 40},
                 "avg_runtime_seconds": 2.0,
+                "avg_cost_usd": 0.0008,
                 "recall_at_5": 0.8,
             }},
-            "uc04": {"summary": {"claim_accuracy": 0.9}},
+            "uc04": {"summary": {"claim_accuracy": 0.9, "trap_catch_rate": 0.9}},
         },
     }
 
     comparison = compare_reports(baseline, current)
-    uc02_delta = comparison["by_uc"]["uc02"]["delta"]
+    assert comparison["overall"]["pass_rate"]["delta"] == 0.2
+    assert comparison["overall"]["avg_cost_usd"]["delta"] == -0.0005
 
-    assert uc02_delta["pass_rate"] == 0.2
-    assert uc02_delta["avg_repairs_per_case"] == -0.3
-    assert uc02_delta["avg_tokens_per_case"] == {"input": 20, "output": -10}
-    assert uc02_delta["avg_runtime_seconds"] == -0.5
-    assert uc02_delta["recall_at_5"] == 0.15
-    assert comparison["by_uc"]["uc04"]["delta"]["claim_accuracy"] == 0.2
+    uc02 = comparison["by_uc"]["uc02"]
+    assert uc02["pass_rate"]["delta"] == 0.2
+    assert uc02["avg_repairs_per_case"]["delta"] == -0.3
+    assert uc02["avg_tokens_per_case"]["delta"] == 10.0
+    assert uc02["avg_runtime_seconds"]["delta"] == -0.5
+    assert uc02["avg_cost_usd"]["delta"] == -0.0002
+    assert uc02["recall_at_5"]["delta"] == 0.15
+    assert "claim_accuracy" not in uc02
+    assert comparison["by_uc"]["uc04"]["claim_accuracy"]["delta"] == 0.2
+    assert comparison["by_uc"]["uc04"]["trap_catch_rate"]["delta"] == 0.15
 
 
 def test_compare_cli_writes_markdown_and_json(tmp_path):
     baseline_path = tmp_path / "baseline.json"
     current_path = tmp_path / "current.json"
-    report = {"timestamp": "sample", "by_uc": {"uc01": {"summary": {
-        "pass_rate": 0.5,
-        "avg_repairs_per_case": 0.4,
-    }}}}
+    report = {
+        "timestamp": "2026-11-09T17:00:00+00:00",
+        "summary": {"pass_rate": 0.5},
+        "by_uc": {"uc01": {"summary": {
+            "pass_rate": 0.5,
+            "avg_repairs_per_case": 0.4,
+        }}},
+    }
     baseline_path.write_text(json.dumps(report), encoding="utf-8")
+    report["timestamp"] = "2026-12-01T17:00:00+00:00"
+    report["summary"] = {"pass_rate": 0.75}
     report["by_uc"]["uc01"]["summary"].update({
         "pass_rate": 0.75,
         "avg_repairs_per_case": 0.2,
@@ -133,7 +164,44 @@ def test_compare_cli_writes_markdown_and_json(tmp_path):
     assert len(outputs) == 1
     comparison = json.loads(outputs[0].read_text(encoding="utf-8"))
     assert "| UC | Metric | Baseline | Current | Delta |" in comparison["markdown"]
-    assert comparison["by_uc"]["uc01"]["delta"]["pass_rate"] == 0.25
+    assert "n/a | n/a | n/a" not in comparison["markdown"]
+    assert comparison["by_uc"]["uc01"]["pass_rate"]["delta"] == 0.25
+
+
+def test_compare_cli_skips_single_uc_reports_when_picking_latest(tmp_path):
+    baseline_path = tmp_path / "20261109T174218Z.json"
+    current_path = tmp_path / "20261201T100000Z.json"
+    single_uc_path = tmp_path / "uc09-20261202T120000Z.json"
+
+    baseline_path.write_text(
+        json.dumps({
+            "timestamp": "2026-11-09T17:42:18+00:00",
+            "summary": {"pass_rate": 0.8},
+            "by_uc": {"uc01": {"summary": {"pass_rate": 0.8}}},
+        }),
+        encoding="utf-8",
+    )
+    current_path.write_text(
+        json.dumps({
+            "timestamp": "2026-12-01T10:00:00+00:00",
+            "summary": {"pass_rate": 1.0},
+            "by_uc": {"uc01": {"summary": {"pass_rate": 1.0}}},
+        }),
+        encoding="utf-8",
+    )
+    single_uc_path.write_text(
+        json.dumps({"uc": "uc09", "created_at": "2026-12-02T12:00:00+00:00", "summary": {}}),
+        encoding="utf-8",
+    )
+
+    exit_code = main(["--compare", str(baseline_path), "--output-dir", str(tmp_path)])
+
+    outputs = list(tmp_path.glob("compare_*.json"))
+    assert exit_code == 0
+    assert len(outputs) == 1
+    comparison = json.loads(outputs[0].read_text(encoding="utf-8"))
+    assert Path(comparison["current_file"]) == current_path
+    assert comparison["overall"]["pass_rate"]["delta"] == 0.2
 
 
 def test_runner_warns_and_skips_uc_without_cases(tmp_path):
