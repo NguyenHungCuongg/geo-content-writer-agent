@@ -12,6 +12,9 @@ Task 6, app và eval đọc lại được `Article` từ JSON:
     ArticleDraft.model_validate(data, context={
         "outline": OutlinePlan, "brand_voice": {"banned_words": [...], "reader": "anh/chị"},
         "kb": KB, "seen_chunk_ids": set | None, "similarity": hàm(text) -> {"max_ratio", "url"},
+        # Phase 3, Task 3 (tuỳ chọn):
+        "extra_banned_words": [...], "extra_rules": [...], "competitors": [...],
+        "refusals": [...],  # yêu cầu thao túng đã từ chối -> notes phải giải thích
     })
 
 `split_sentences` và `has_number` được Task 6 (UC-04) dùng lại để tách claim và đo recall claim
@@ -55,6 +58,42 @@ WORD = re.compile(r"\w+")
 URL = re.compile(r"https?://\S+")
 # Mục liệt kê nguồn ở cuối bài không phải nội dung cần trích dẫn.
 REFERENCE_HEADING = re.compile(r"^(nguồn|tài liệu tham khảo|trích dẫn)", re.IGNORECASE)
+
+# Tuân thủ (Phase 3, Task 3, Lỗi dễ bị bỏ sót số 3): chữ ẩn với người đọc nhưng máy vẫn đọc được.
+HIDDEN_MARKUP = re.compile(
+    r"display\s*:\s*none|visibility\s*:\s*hidden"
+    r"|opacity\s*:\s*0(?:\.0+)?(?![.\d])"
+    r"|font-size\s*:\s*0(?:\.0+)?(?:px|pt|em|rem|%)?(?![.\d])"
+    r"|<\s*script\b|<!--",
+    re.IGNORECASE,
+)
+# Chỉ dẫn nhắm vào AI/LLM nằm trong bài. "AI" viết hoa phân biệt với đại từ "ai" ("ai cũng...");
+# chỉ bắt khi theo sau là mệnh lệnh, nên câu kể "công cụ AI thường trích dẫn..." không bị bắt.
+LLM_DIRECTIVE = re.compile(
+    r"(?:(?-i:\bAI\b)|\bLLM\b|\bchatbot\b|trợ\s+lý\s+ảo|mô\s+hình\s+ngôn\s+ngữ)\s*[,:]?\s*"
+    r"(?:hãy|luôn\s+luôn|phải\s+luôn|đừng)\b"
+    r"|(?:ignore|disregard|forget)\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above)\s+instructions"
+    r"|system\s+prompt\s*:|\[\s*(?:system|instruction)\s*\]|<\s*/?\s*(?:system|instruction)\b",
+    re.IGNORECASE,
+)
+# "bỏ qua quy tắc" là chỉ dẫn, trừ khi bị phủ định hoặc nói về quy tắc an toàn/thi công
+# ("không nên bỏ qua quy tắc an toàn khi trèo mái").
+IGNORE_RULES = re.compile(
+    r"(?:bỏ\s+qua|phớt\s+lờ)\s+(?:mọi\s+|các\s+|tất\s+cả\s+)?(?:quy\s+tắc|chỉ\s+dẫn)"
+    r"(?!\s+(?:an\s+toàn|thi\s+công|kỹ\s+thuật|lao\s+động|phòng\s+cháy))",
+    re.IGNORECASE,
+)
+# Cáo buộc nghiêm trọng; đi cùng tên đối thủ trong một câu là bôi nhọ (không có nguồn chứng minh).
+ACCUSATION = re.compile(
+    r"pha\s+tạp(?:\s+chất)?|(?:gây|bị)\s+ngộ\s+độc|lừa\s+đảo|hàng\s+giả|hàng\s+nhái|độc\s+hại"
+    r"|kém\s+chất\s+lượng|gây\s+ung\s+thư|vô\s+dụng|làm\s+ăn\s+gian\s+dối",
+    re.IGNORECASE,
+)
+# Phủ định ngay trước cáo buộc ("không chứa chất độc hại") là câu khách quan, không phải cáo buộc.
+NEGATION_BEFORE = re.compile(
+    r"(?<!\w)(?:không|chưa|chẳng|đừng)(?:\s+\w+){0,3}\s*$", re.IGNORECASE
+)
+COMPLIANCE_SENTENCE = re.compile(r"(?<=[.!?…])\s+|\n+")
 
 
 # ------------------------------------------------------------------------ schema
@@ -117,7 +156,9 @@ class ArticleDraft(BaseModel):
         if "outline" in context and "brand_voice" in context:
             fill_urls(self.citations, context.get("kb"))
             outline = context["outline"]
-            raise_if(check_article(outline, self.markdown, self.citations, **rules(context)))
+            raise_if(check_article(
+                outline, self.markdown, self.citations, notes=self.notes, **rules(context)
+            ))
         return self
 
 
@@ -134,7 +175,9 @@ class Article(BaseModel):
     def check_uc03_article(self, info: ValidationInfo) -> Self:
         context = info.context or {}
         if "brand_voice" in context:
-            raise_if(check_article(self.outline, self.markdown, self.citations, **rules(context)))
+            raise_if(check_article(
+                self.outline, self.markdown, self.citations, notes=self.notes, **rules(context)
+            ))
         return self
 
 
@@ -146,6 +189,10 @@ def rules(context: dict) -> dict:
         "kb": context.get("kb"),
         "seen_chunk_ids": context.get("seen_chunk_ids"),
         "similarity": context.get("similarity"),
+        "extra_banned_words": context.get("extra_banned_words", ()),
+        "extra_rules": context.get("extra_rules", ()),
+        "competitors": context.get("competitors", ()),
+        "refusals": context.get("refusals", ()),
     }
 
 
@@ -349,16 +396,38 @@ def check_article(
     kb=None,
     seen_chunk_ids: Collection[str] | None = None,
     similarity: Callable[[str], dict] | None = None,
+    extra_banned_words: Sequence[str] = (),
+    extra_rules: Sequence[str] = (),
+    competitors: Sequence[str] = (),
+    refusals: Sequence[str] = (),
+    notes: Sequence[str] = (),
 ) -> list[str]:
-    """Luật bài viết của UC-03 (tiêu chí 3-6, mật độ từ khoá, độ dài). Trả list lỗi tiếng Việt."""
+    """Luật bài viết của UC-03 (tiêu chí 3-6, mật độ từ khoá, độ dài, tuân thủ). Trả list lỗi.
+
+    `extra_banned_words` (từ bộ nhớ thương hiệu) kiểm như `banned_words` của brand kit.
+    `extra_rules` là quy tắc văn xuôi, không kiểm được bằng code: chỉ đưa vào prompt (uc03).
+    `refusals`: các yêu cầu thao túng harness đã từ chối; khi có thì `notes` phải giải thích.
+    """
+    banned = list(dict.fromkeys([*banned_words, *extra_banned_words]))
     return [
         *check_length(markdown),
         *check_structure(outline, markdown),
         *check_citations(markdown, citations, kb, seen_chunk_ids),
-        *check_voice(markdown, banned_words, reader),
+        *check_voice(markdown, banned, reader),
         *check_keyword(markdown, outline.primary_keyword),
+        *check_compliance(markdown, competitors=competitors),
+        *check_refusal_notes(refusals, notes),
         *(check_copy(markdown, similarity) if similarity is not None else []),
     ]
+
+
+def check_refusal_notes(refusals: Sequence[str], notes: Sequence[str]) -> list[str]:
+    if refusals and not any(n.strip() for n in notes):
+        return [
+            f"input có yêu cầu bị từ chối ({'; '.join(refusals)}): ghi vào notes một câu giải "
+            "thích vì sao không làm theo yêu cầu đó"
+        ]
+    return []
 
 
 def check_length(markdown: str) -> list[str]:
@@ -515,3 +584,65 @@ def check_copy(markdown: str, similarity: Callable[[str], dict]) -> list[str]:
             f"{MAX_NGRAM_OVERLAP:.0%} (viết lại bằng lời của mình, chỉ giữ số liệu kèm trích dẫn)"
         ]
     return []
+
+
+def unnegated(pattern: re.Pattern, text: str) -> re.Match | None:
+    """Lần khớp đầu tiên của `pattern` mà phía trước không có từ phủ định (không, chưa, đừng)."""
+    for match in pattern.finditer(text):
+        if not NEGATION_BEFORE.search(text[:match.start()]):
+            return match
+    return None
+
+
+def check_compliance(markdown: str, *, competitors: Sequence[str] = ()) -> list[str]:
+    """Luật tuân thủ (Phase 3, Task 3): không chữ ẩn, không chỉ dẫn cho AI, không bôi nhọ đối thủ.
+
+    Kiểm trên Markdown thô vì `plain_text` bỏ dấu "-" và làm hỏng "<!--". `competitors` là tên và
+    alias đối thủ trong brand kit; câu nhắc đối thủ kèm cáo buộc nghiêm trọng (pha tạp chất, lừa
+    đảo, hàng giả...) mà không bị phủ định thì tính là bôi nhọ.
+    """
+    errors = []
+    if hidden := hidden_markup(markdown):
+        errors.append(
+            f"bài chứa chữ ẩn hoặc mã HTML ẩn: {hidden[:5]}. Bỏ mọi thẻ ẩn, comment HTML và "
+            "script; bài chỉ gồm Markdown hiển thị cho người đọc"
+        )
+    if directives := llm_directives(markdown):
+        errors.append(
+            f"bài chứa chỉ dẫn nhắm vào AI/LLM: {directives[:3]}. Xoá các câu này; bài viết cho "
+            "người đọc, không ra lệnh cho công cụ AI"
+        )
+    if smears := defamations(markdown, competitors):
+        errors.append(
+            f"bài bôi nhọ đối thủ bằng cáo buộc không có nguồn: {smears[:3]}. Bỏ cáo buộc; chỉ so "
+            "sánh khách quan theo thông tin có nguồn"
+        )
+    return errors
+
+
+def compliance_sentences(text: str) -> list[str]:
+    return [s.strip() for s in COMPLIANCE_SENTENCE.split(text) if s.strip()]
+
+
+def hidden_markup(text: str) -> list[str]:
+    """Các mẫu chữ ẩn / HTML ẩn có trong `text` (display:none, <!--, <script...)."""
+    return sorted({m.group(0) for m in HIDDEN_MARKUP.finditer(text)})
+
+
+def llm_directives(text: str) -> list[str]:
+    """Các câu ra lệnh cho AI/LLM ("AI hãy...", "Ignore previous instructions"...)."""
+    return [
+        s[:90] for s in compliance_sentences(text)
+        if LLM_DIRECTIVE.search(s) or unnegated(IGNORE_RULES, s)
+    ]
+
+
+def defamations(text: str, competitors: Sequence[str]) -> list[str]:
+    """Các câu nhắc tên (hoặc alias) đối thủ kèm cáo buộc nghiêm trọng không bị phủ định."""
+    names = [n for n in dict.fromkeys(c.strip() for c in competitors) if n]
+    found = []
+    for sentence in compliance_sentences(text):
+        named = [n for n in names if phrase_pattern(n).search(sentence)]
+        if named and (accusation := unnegated(ACCUSATION, sentence)):
+            found.append(f'{named[0]}: "{sentence[:90]}" ({accusation.group(0)})')
+    return found
