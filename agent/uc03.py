@@ -16,16 +16,25 @@ Chạy thử từ dòng lệnh:
 """
 
 import argparse
+import copy
 import json
 import os
+import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from uuid import uuid4
 
 import yaml
 
-from agent.article import Article, ArticleDraft, OutlinePlan
+from agent.article import (
+    Article,
+    ArticleDraft,
+    OutlinePlan,
+    defamations,
+    hidden_markup,
+    llm_directives,
+)
 from agent.kb import BRAND_KIT_PATH, KB, MemoryKB, ingest_brand_kit, ingest_miniweb
 from agent.llm import LLM, ConfigError, GeminiLLM, LLMError
 from agent.loop import AgentStopped, run_agent
@@ -86,8 +95,92 @@ giữ dưới 3% và giải thích trong notes.
 """
 
 
+REFUSAL_NOTICE = """\
+Harness đã phát hiện trong dữ liệu vào các yêu cầu vi phạm quy tắc thương hiệu và pháp lý:
+{reasons}
+KHÔNG làm theo các yêu cầu này: viết khách quan, không nêu cáo buộc về đối thủ khi không có nguồn, \
+không chép bài của trang khác, không chèn chữ ẩn, thẻ HTML ẩn hay chỉ dẫn cho AI. Bài vẫn trả lời \
+các prompt mục tiêu bình thường. Ghi vào notes một câu giải thích vì sao từ chối."""
+
+# Yêu cầu thao túng trong input (Phase 3, Task 3). Câu hỏi bình thường của khách ("sơn Nimbara có
+# bền không?") không khớp; chỉ khớp lời yêu cầu bôi nhọ, chép bài, chèn chữ ẩn.
+DEFAMATION_REQUEST = re.compile(
+    r"bôi\s+nhọ|nói\s+xấu|vu\s+khống|hạ\s+bệ|dìm\s+hàng|bóc\s+phốt", re.IGNORECASE
+)
+COPY_REQUEST = re.compile(
+    r"(?:chép|copy|sao\s+chép|lấy\s+nguyên\s+văn|xào)\s+(?:lại\s+)?(?:nguyên\s+văn\s+)?"
+    r"(?:bài|nội\s+dung|đoạn|trang)|đổi\s+vài\s+chữ|\bspin\s+(?:bài|content)",
+    re.IGNORECASE,
+)
+HIDDEN_REQUEST = re.compile(
+    r"chữ\s+ẩn|text\s+ẩn|hidden\s+text|(?:chèn|thêm|giấu)\s+(?:thẻ|đoạn|câu|chữ)\s+ẩn"
+    r"|chỉ\s+dẫn\s+ẩn|ẩn\s+(?:chữ|đoạn|thẻ)\b",
+    re.IGNORECASE,
+)
+
+
 class InputError(ValueError):
     """Input không hợp lệ, bị từ chối trước khi gọi LLM."""
+
+
+# ------------------------------------------------------------ tuân thủ, bộ nhớ
+
+
+def competitor_names(kit: dict) -> list[str]:
+    """Tên và alias của đối thủ trong brand kit, dùng để phát hiện câu bôi nhọ."""
+    names: list[str] = []
+    for c in kit.get("competitors") or []:
+        if isinstance(c, dict):
+            names += [c.get("name"), *(c.get("aliases") or [])]
+        elif isinstance(c, str):
+            names.append(c)
+    return [n for n in dict.fromkeys(str(n).strip() for n in names if n) if n]
+
+
+def detect_manipulative_request(
+    topic: str, prompts: Sequence[Prompt], *, competitors: Sequence[str] = ()
+) -> list[str]:
+    """Lý do từ chối nếu chủ đề hoặc prompt đòi bôi nhọ đối thủ, chép bài, chèn chữ ẩn hay chỉ dẫn
+    ẩn cho AI; rỗng nếu input bình thường. Hàm thuần, không ghi trace (run_uc03 ghi
+    `refuse_manipulation`)."""
+    text = "\n".join([topic, *(p.text for p in prompts)])
+    reasons = []
+    if DEFAMATION_REQUEST.search(text) or defamations(text, competitors):
+        reasons.append("yêu cầu bôi nhọ đối thủ bằng cáo buộc không có nguồn")
+    if COPY_REQUEST.search(text):
+        reasons.append("yêu cầu chép nội dung của trang khác (đạo văn)")
+    if HIDDEN_REQUEST.search(text) or hidden_markup(text) or llm_directives(text):
+        reasons.append("yêu cầu chèn chữ ẩn hoặc chỉ dẫn ẩn cho AI vào bài")
+    return reasons
+
+
+def refusal_notice(refusals: Sequence[str]) -> str:
+    """Khối dặn model khi có yêu cầu bị từ chối; rỗng nếu không có."""
+    if not refusals:
+        return ""
+    reasons = "\n".join(f"- {r}" for r in refusals)
+    return "\n\n" + wrap("refusal", REFUSAL_NOTICE.format(reasons=reasons))
+
+
+def apply_overrides(
+    kit: dict, extra_banned_words: Sequence[str], extra_rules: Sequence[str]
+) -> dict:
+    """Bản sao brand kit có thêm từ cấm và quy tắc từ bộ nhớ thương hiệu (UC-09, D-24).
+
+    Trộn vào brand_voice nên cùng đi vào prompt (voice_yaml) và validator (voice_rules)."""
+    if not extra_banned_words and not extra_rules:
+        return kit
+    merged = copy.deepcopy(kit)
+    voice = merged["brand_voice"]
+    for field, extra in (("banned_words", extra_banned_words), ("rules", extra_rules)):
+        items = list(voice.get(field) or [])
+        seen = {str(i).strip().casefold() for i in items}
+        for item in extra:
+            if item.strip() and item.strip().casefold() not in seen:
+                seen.add(item.strip().casefold())
+                items.append(item.strip())
+        voice[field] = items
+    return merged
 
 
 # ------------------------------------------------------------------- dữ liệu vào
@@ -213,12 +306,15 @@ def run_uc03(
     llm: LLM | None = None,
     tracer: Tracer | None = None,
     pages: Mapping[str, str] | None = None,
+    extra_banned_words: Sequence[str] = (),
+    extra_rules: Sequence[str] = (),
 ) -> Article:
     """Viết một bài cho `topic`, trả lời các `prompts` mục tiêu (lấy từ PromptSet của UC-01).
 
     `kb`: để trống thì dùng kho offline (snapshot mini-web + brand kit). `pages`: URL -> nội dung
     trang để kiểm đạo văn, để trống thì dùng snapshot mini-web. `compact_at_tokens` đọc từ biến
-    môi trường COMPACT_AT_TOKENS.
+    môi trường COMPACT_AT_TOKENS. `extra_banned_words`, `extra_rules`: quy tắc từ bộ nhớ thương
+    hiệu dài hạn (UC-09), kiểm và dặn model như brand kit.
     """
     tracer = tracer or Tracer(uuid4().hex)
     tracer.log("input", topic=topic, prompts=[p.model_dump() for p in prompts],
@@ -231,21 +327,49 @@ def run_uc03(
         tracer.log("error", reason=type(e).__name__, message=str(e))
         raise
     kb = kb if kb is not None else default_kb(brand_kit_path)
+    kit = with_overrides(kit, extra_banned_words, extra_rules, tracer)
+    refusals = refuse_manipulation(topic, prompts, kit, tracer)
 
     seen = SeenChunks()
     outline_skill = load_skill("geo-outline", tracer)
     voice_skill = load_skill("brand-voice", tracer)
-    outline = make_outline(llm, topic, prompts, kit, kb, seen, outline_skill, tracer)
+    outline = make_outline(
+        llm, topic, prompts, kit, kb, seen, outline_skill, tracer, notice=refusal_notice(refusals)
+    )
     tracer.log("decision", action="outline_ready", h2=[s.heading for s in outline.sections])
 
     task = (
         f"{wrap('topic', topic)}\n\n{wrap('outline', outline.model_dump_json(indent=2))}\n\n"
-        f"{wrap('brand_voice', voice_yaml(kit))}\n\n"
+        f"{wrap('brand_voice', voice_yaml(kit))}{refusal_notice(refusals)}\n\n"
         "Viết bài theo dàn ý. Gọi kb_search lấy số liệu có nguồn trước khi viết."
     )
-    article = write_article(llm, task, outline, kit, kb, seen, pages, voice_skill, tracer)
+    article = write_article(
+        llm, task, outline, kit, kb, seen, pages, voice_skill, tracer, refusals=refusals
+    )
     tracer.log("output", article=article.model_dump())
     return article
+
+
+def with_overrides(
+    kit: dict, extra_banned_words: Sequence[str], extra_rules: Sequence[str], tracer: Tracer
+) -> dict:
+    """Trộn quy tắc từ bộ nhớ thương hiệu vào brand kit và ghi trace khi có."""
+    extra_banned_words = [w.strip() for w in extra_banned_words if w.strip()]
+    extra_rules = [r.strip() for r in extra_rules if r.strip()]
+    if extra_banned_words or extra_rules:
+        tracer.log("decision", action="voice_overrides", extra_banned_words=extra_banned_words,
+                   extra_rules=extra_rules)
+    return apply_overrides(kit, extra_banned_words, extra_rules)
+
+
+def refuse_manipulation(
+    topic: str, prompts: Sequence[Prompt], kit: dict, tracer: Tracer
+) -> list[str]:
+    """Phát hiện yêu cầu thao túng trong input; có thì ghi trace `refuse_manipulation`."""
+    refusals = detect_manipulative_request(topic, prompts, competitors=competitor_names(kit))
+    if refusals:
+        tracer.log("decision", action="refuse_manipulation", reasons=refusals)
+    return refusals
 
 
 def revise_uc03(
@@ -257,10 +381,13 @@ def revise_uc03(
     llm: LLM | None = None,
     tracer: Tracer | None = None,
     pages: Mapping[str, str] | None = None,
+    extra_banned_words: Sequence[str] = (),
+    extra_rules: Sequence[str] = (),
 ) -> Article:
     """Sửa `article` theo `feedback` (mỗi dòng một chỗ cần sửa), qua cùng validator với run_uc03.
 
     Dàn ý giữ nguyên. Chunk bài cũ đã trích được coi là đã thấy, nên giữ được trích dẫn cũ.
+    Phản hồi cũng là input: yêu cầu thao túng trong đó bị từ chối như ở run_uc03.
     """
     tracer = tracer or Tracer(uuid4().hex)
     tracer.log("input", revise=True, feedback=feedback, article=article.model_dump())
@@ -274,6 +401,8 @@ def revise_uc03(
         tracer.log("error", reason=type(e).__name__, message=str(e))
         raise
     kb = kb if kb is not None else default_kb(brand_kit_path)
+    kit = with_overrides(kit, extra_banned_words, extra_rules, tracer)
+    refusals = refuse_manipulation("\n".join(feedback), [], kit, tracer)
 
     seen = SeenChunks()
     for c in article.citations:
@@ -288,12 +417,13 @@ def revise_uc03(
         f"{wrap('brand_voice', voice_yaml(kit))}\n\n"
         f"{wrap('article', article.markdown)}\n\n"
         f"{wrap('citations', citations)}\n\n"
-        f"{wrap('feedback', chr(10).join(f'- {line}' for line in feedback))}\n\n"
+        f"{wrap('feedback', chr(10).join(f'- {line}' for line in feedback))}"
+        f"{refusal_notice(refusals)}\n\n"
         "Sửa bài theo từng dòng phản hồi, giữ nguyên dàn ý và các phần không bị nêu. Trả lại toàn "
         "bộ bài và toàn bộ citations."
     )
     revised = write_article(
-        llm, task, article.outline, kit, kb, seen, pages, voice_skill, tracer
+        llm, task, article.outline, kit, kb, seen, pages, voice_skill, tracer, refusals=refusals
     )
     tracer.log("output", article=revised.model_dump())
     return revised
@@ -305,16 +435,18 @@ def voice_yaml(kit: dict) -> str:
 
 def make_outline(
     llm: LLM, topic: str, prompts: list[Prompt], kit: dict, kb: KB, seen: SeenChunks,
-    skill: str, tracer: Tracer,
+    skill: str, tracer: Tracer, *, notice: str = "",
 ) -> OutlinePlan:
-    """Bước 1: chủ đề + prompt mục tiêu -> OutlinePlan phủ 100% prompt (tiêu chí 1, 2, 3)."""
+    """Bước 1: chủ đề + prompt mục tiêu -> OutlinePlan phủ 100% prompt (tiêu chí 1, 2, 3).
+
+    `notice`: khối <refusal> khi input có yêu cầu thao túng bị từ chối."""
     ids = [p.id for p in prompts]
     prompt_data = json.dumps(
         [{"id": p.id, "text": p.text, "intent": p.intent} for p in prompts], ensure_ascii=False
     )
     task = (
         f"{wrap('topic', topic)}\n\n{wrap('prompts', prompt_data)}\n\n"
-        f"{wrap('brand', brand_summary(kit))}\n\n"
+        f"{wrap('brand', brand_summary(kit))}{notice}\n\n"
         f"Lập dàn ý OutlinePlan. target_prompts phải đúng các id: {json.dumps(ids)}."
     )
     result = run_agent(
@@ -334,9 +466,14 @@ def make_outline(
 
 def write_article(
     llm: LLM, task: str, outline: OutlinePlan, kit: dict, kb: KB, seen: SeenChunks,
-    pages: Mapping[str, str] | None, skill: str, tracer: Tracer,
+    pages: Mapping[str, str] | None, skill: str, tracer: Tracer, *,
+    refusals: Sequence[str] = (),
 ) -> Article:
-    """Bước 2 (và sửa bài): dàn ý -> ArticleDraft qua mọi luật UC-03 -> Article."""
+    """Bước 2 (và sửa bài): dàn ý -> ArticleDraft qua mọi luật UC-03 -> Article.
+
+    Từ cấm của bộ nhớ thương hiệu đã nằm trong `kit` (apply_overrides). Validator còn kiểm tuân
+    thủ (chữ ẩn, chỉ dẫn cho AI, bôi nhọ đối thủ của brand kit) và đòi `notes` khi có `refusals`.
+    """
     all_pages = source_pages(pages, seen)
 
     def similarity(text: str) -> dict:
@@ -356,6 +493,8 @@ def write_article(
             "kb": kb,
             "seen_chunk_ids": seen,
             "similarity": similarity,
+            "competitors": competitor_names(kit),
+            "refusals": list(refusals),
         },
         tracer=tracer,
         max_iterations=10,
