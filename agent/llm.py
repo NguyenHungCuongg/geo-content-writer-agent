@@ -21,6 +21,8 @@ from agent.tools import RETRYABLE_CODES, Tool
 
 # Một request sinh 30+ prompt có thể mất cả phút; quá 2 phút coi như kết nối treo.
 TIMEOUT_MS = 120_000
+# Không ngủ chờ retry dài quá 2 phút (ví dụ lỗi 429 hết quota ngày báo retryDelay > 20 giờ).
+MAX_RETRY_DELAY_S = 120.0
 
 
 class ConfigError(Exception):
@@ -187,6 +189,10 @@ class GeminiLLM:
                 if e.code not in RETRYABLE_CODES:
                     raise LLMError(f"Gemini lỗi {e.code}: {e.message}") from e
                 failure, delay = f"lỗi {e.code}: {e.message}", retry_delay(e)
+                if is_long_quota_exhausted(e, delay):
+                    raise LLMError(
+                        f"Gemini hết quota dài hạn (không thử lại): {failure}"
+                    ) from e
                 if e.code == 503 and delay == 0.0:
                     delay = max(5.0, self.backoff_s * 2**attempt)
             except httpx.TransportError as e:
@@ -201,8 +207,22 @@ def retry_delay(error: errors.APIError) -> float:
     body = error.details if isinstance(error.details, dict) else {}
     for detail in body.get("error", {}).get("details", []):
         if detail.get("@type", "").endswith("RetryInfo"):
-            return float(detail.get("retryDelay", "0s").rstrip("s"))
+            raw = str(detail.get("retryDelay", "0s")).strip().rstrip("s")
+            try:
+                return float(raw)
+            except ValueError:
+                return 0.0
     return 0.0
+
+
+def is_long_quota_exhausted(error: errors.APIError, delay: float) -> bool:
+    """Nhận diện lỗi 429 hết quota theo ngày hoặc đòi chờ lâu quá MAX_RETRY_DELAY_S."""
+    if error.code != 429:
+        return False
+    if delay > MAX_RETRY_DELAY_S:
+        return True
+    msg = (error.message or "").lower()
+    return "per day" in msg or "free_tier_requests" in msg
 
 
 def declare_tools(tools: list[Tool] | None) -> list[types.Tool] | None:
