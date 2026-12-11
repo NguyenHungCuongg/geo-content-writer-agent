@@ -131,6 +131,29 @@ def test_fails_fast_on_per_day_quota_message_without_retry_info():
     assert sleeps == []
 
 
+def test_retries_per_minute_free_tier_429_normally():
+    retry_info = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "42s"}
+    err = errors.APIError(
+        429,
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for metric: generate_content_free_tier_requests, limit: 15, "
+                    "description: Generate content requests per minute limit exceeded on Free Tier."
+                ),
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [retry_info],
+            }
+        },
+    )
+    client = FakeClient(err, gemini_response(types.Part(text="ok")))
+    sleeps = []
+    assert make_llm(client, sleeps).generate([Message.user("chào")]).text == "ok"
+    assert len(client.calls) == 2
+    assert sleeps == [42.0]
+
+
 def test_retries_network_error_then_succeeds():
     client = FakeClient(httpx.ConnectError("mất mạng"), gemini_response(types.Part(text="ok")))
     assert make_llm(client).generate([Message.user("chào")]).text == "ok"

@@ -216,13 +216,18 @@ def retry_delay(error: errors.APIError) -> float:
 
 
 def is_long_quota_exhausted(error: errors.APIError, delay: float) -> bool:
-    """Nhận diện lỗi 429 hết quota theo ngày hoặc đòi chờ lâu quá MAX_RETRY_DELAY_S."""
+    """Nhận diện lỗi 429 hết quota theo ngày hoặc đòi chờ lâu quá MAX_RETRY_DELAY_S.
+
+    Lưu ý: Google dùng chung tên metric `generate_content_free_tier_requests` cho cả giới hạn
+    theo phút (limit: 15, retry ~30-60s) lẫn theo ngày (limit: 500, retry nhiều giờ), nên chỉ
+    coi là hết quota dài hạn khi delay > MAX_RETRY_DELAY_S hoặc thông báo ghi rõ "per day".
+    """
     if error.code != 429:
         return False
     if delay > MAX_RETRY_DELAY_S:
         return True
     msg = (error.message or "").lower()
-    return "per day" in msg or "free_tier_requests" in msg
+    return "per day" in msg
 
 
 def declare_tools(tools: list[Tool] | None) -> list[types.Tool] | None:

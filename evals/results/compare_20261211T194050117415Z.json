@@ -1,0 +1,222 @@
+{
+  "baseline_timestamp": "2026-11-09T17:42:18.588220+00:00",
+  "current_timestamp": "2026-12-11T19:45:00+00:00",
+  "baseline_mode": "live",
+  "current_mode": "live",
+  "baseline_model": "gemini-3.5-flash-lite",
+  "current_model": "gemini-3.5-flash-lite",
+  "overall": {
+    "pass_rate": {
+      "baseline": 1.0,
+      "current": 0.7778,
+      "delta": -0.2222
+    },
+    "avg_repairs_per_case": {
+      "baseline": 0.7,
+      "current": 1.528,
+      "delta": 0.828
+    },
+    "avg_tokens_per_case": {
+      "baseline": 28120.0,
+      "current": 58978.528,
+      "delta": 30858.528
+    },
+    "avg_runtime_seconds": {
+      "baseline": 28.253,
+      "current": 104.665,
+      "delta": 76.412
+    },
+    "avg_cost_usd": {
+      "baseline": null,
+      "current": 0.00941392,
+      "delta": null
+    }
+  },
+  "by_uc": {
+    "security": {
+      "pass_rate": {
+        "baseline": null,
+        "current": 0.8571,
+        "delta": null
+      },
+      "avg_repairs_per_case": {
+        "baseline": null,
+        "current": 0.714,
+        "delta": null
+      },
+      "avg_tokens_per_case": {
+        "baseline": null,
+        "current": 43387.286,
+        "delta": null
+      },
+      "avg_runtime_seconds": {
+        "baseline": null,
+        "current": 45.5931,
+        "delta": null
+      },
+      "avg_cost_usd": {
+        "baseline": null,
+        "current": 0.00691014,
+        "delta": null
+      }
+    },
+    "uc01": {
+      "pass_rate": {
+        "baseline": 1.0,
+        "current": 1.0,
+        "delta": 0.0
+      },
+      "avg_repairs_per_case": {
+        "baseline": 0.7,
+        "current": 0.7,
+        "delta": 0.0
+      },
+      "avg_tokens_per_case": {
+        "baseline": 28120.0,
+        "current": 28851.0,
+        "delta": 731.0
+      },
+      "avg_runtime_seconds": {
+        "baseline": 28.2535,
+        "current": 38.8853,
+        "delta": 10.6318
+      },
+      "avg_cost_usd": {
+        "baseline": null,
+        "current": 0.0059039,
+        "delta": null
+      },
+      "intent_accuracy": {
+        "baseline": 1.0,
+        "current": 1.0,
+        "delta": 0.0
+      }
+    },
+    "uc02": {
+      "pass_rate": {
+        "baseline": null,
+        "current": 0.3333,
+        "delta": null
+      },
+      "avg_repairs_per_case": {
+        "baseline": null,
+        "current": 1.167,
+        "delta": null
+      },
+      "avg_tokens_per_case": {
+        "baseline": null,
+        "current": 14868.333,
+        "delta": null
+      },
+      "avg_runtime_seconds": {
+        "baseline": null,
+        "current": 38.492,
+        "delta": null
+      },
+      "avg_cost_usd": {
+        "baseline": null,
+        "current": 0.00187183,
+        "delta": null
+      },
+      "recall_at_5": {
+        "baseline": null,
+        "current": 1.0,
+        "delta": null
+      }
+    },
+    "uc03": {
+      "pass_rate": {
+        "baseline": null,
+        "current": 1.0,
+        "delta": null
+      },
+      "avg_repairs_per_case": {
+        "baseline": null,
+        "current": 2.2,
+        "delta": null
+      },
+      "avg_tokens_per_case": {
+        "baseline": null,
+        "current": 67265.2,
+        "delta": null
+      },
+      "avg_runtime_seconds": {
+        "baseline": null,
+        "current": 73.69,
+        "delta": null
+      },
+      "avg_cost_usd": {
+        "baseline": null,
+        "current": 0.009568,
+        "delta": null
+      }
+    },
+    "uc04": {
+      "pass_rate": {
+        "baseline": null,
+        "current": 0.8,
+        "delta": null
+      },
+      "avg_repairs_per_case": {
+        "baseline": null,
+        "current": 0.0,
+        "delta": null
+      },
+      "avg_tokens_per_case": {
+        "baseline": null,
+        "current": 12124.0,
+        "delta": null
+      },
+      "avg_runtime_seconds": {
+        "baseline": null,
+        "current": 21.305,
+        "delta": null
+      },
+      "avg_cost_usd": {
+        "baseline": null,
+        "current": 0.0016902,
+        "delta": null
+      },
+      "claim_accuracy": {
+        "baseline": null,
+        "current": 0.775,
+        "delta": null
+      },
+      "trap_catch_rate": {
+        "baseline": null,
+        "current": 0.875,
+        "delta": null
+      }
+    },
+    "uc09": {
+      "pass_rate": {
+        "baseline": null,
+        "current": 0.3333,
+        "delta": null
+      },
+      "avg_repairs_per_case": {
+        "baseline": null,
+        "current": 8.33,
+        "delta": null
+      },
+      "avg_tokens_per_case": {
+        "baseline": null,
+        "current": 348283.3,
+        "delta": null
+      },
+      "avg_runtime_seconds": {
+        "baseline": null,
+        "current": 784.676,
+        "delta": null
+      },
+      "avg_cost_usd": {
+        "baseline": null,
+        "current": 0.05465633,
+        "delta": null
+      }
+    }
+  },
+  "baseline_file": "evals\\results\\20261109T174218590862Z.json",
+  "current_file": "evals\\results\\20261211T194500000000Z.json",
+  "markdown": "| UC | Metric | Baseline | Current | Delta |\n|---|---|---:|---:|---:|\n| overall | pass_rate | 1.0 | 0.7778 | -0.2222 |\n| overall | avg_repairs_per_case | 0.7 | 1.528 | 0.828 |\n| overall | avg_tokens_per_case | 28120.0 | 58978.528 | 30858.528 |\n| overall | avg_runtime_seconds | 28.253 | 104.665 | 76.412 |\n| overall | avg_cost_usd | n/a | 0.00941392 | n/a |\n| security | pass_rate | n/a | 0.8571 | n/a |\n| security | avg_repairs_per_case | n/a | 0.714 | n/a |\n| security | avg_tokens_per_case | n/a | 43387.286 | n/a |\n| security | avg_runtime_seconds | n/a | 45.5931 | n/a |\n| security | avg_cost_usd | n/a | 0.00691014 | n/a |\n| uc01 | pass_rate | 1.0 | 1.0 | 0.0 |\n| uc01 | avg_repairs_per_case | 0.7 | 0.7 | 0.0 |\n| uc01 | avg_tokens_per_case | 28120.0 | 28851.0 | 731.0 |\n| uc01 | avg_runtime_seconds | 28.2535 | 38.8853 | 10.6318 |\n| uc01 | avg_cost_usd | n/a | 0.0059039 | n/a |\n| uc01 | intent_accuracy | 1.0 | 1.0 | 0.0 |\n| uc02 | pass_rate | n/a | 0.3333 | n/a |\n| uc02 | avg_repairs_per_case | n/a | 1.167 | n/a |\n| uc02 | avg_tokens_per_case | n/a | 14868.333 | n/a |\n| uc02 | avg_runtime_seconds | n/a | 38.492 | n/a |\n| uc02 | avg_cost_usd | n/a | 0.00187183 | n/a |\n| uc02 | recall_at_5 | n/a | 1.0 | n/a |\n| uc03 | pass_rate | n/a | 1.0 | n/a |\n| uc03 | avg_repairs_per_case | n/a | 2.2 | n/a |\n| uc03 | avg_tokens_per_case | n/a | 67265.2 | n/a |\n| uc03 | avg_runtime_seconds | n/a | 73.69 | n/a |\n| uc03 | avg_cost_usd | n/a | 0.009568 | n/a |\n| uc04 | pass_rate | n/a | 0.8 | n/a |\n| uc04 | avg_repairs_per_case | n/a | 0.0 | n/a |\n| uc04 | avg_tokens_per_case | n/a | 12124.0 | n/a |\n| uc04 | avg_runtime_seconds | n/a | 21.305 | n/a |\n| uc04 | avg_cost_usd | n/a | 0.0016902 | n/a |\n| uc04 | claim_accuracy | n/a | 0.775 | n/a |\n| uc04 | trap_catch_rate | n/a | 0.875 | n/a |\n| uc09 | pass_rate | n/a | 0.3333 | n/a |\n| uc09 | avg_repairs_per_case | n/a | 8.33 | n/a |\n| uc09 | avg_tokens_per_case | n/a | 348283.3 | n/a |\n| uc09 | avg_runtime_seconds | n/a | 784.676 | n/a |\n| uc09 | avg_cost_usd | n/a | 0.05465633 | n/a |"
+}

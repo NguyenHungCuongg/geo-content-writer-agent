@@ -435,9 +435,15 @@ def _run_scenario_human_approval(
         auto_approve=False,
     )
     snap = graph.get_state(graph_config(run_id))
-    first_item = state["calendar"]["items"][0]
+    items = state["calendar"]["items"]
+    review_idx = next(
+        (i for i, it in enumerate(items) if it.get("status") == "review"),
+        min(state.get("current_index", 0), len(items) - 1),
+    )
+    review_item = items[review_idx]
+    review_id = review_item["id"]
     waits = (
-        first_item["status"] == "review"
+        review_item["status"] == "review"
         and "approve" in (snap.next or ())
         and any(
             e.get("event") == "decision" and e.get("action") == "await_approval"
@@ -445,28 +451,27 @@ def _run_scenario_human_approval(
         )
     )
     checks: dict[str, bool | str] = {
-        "waits_in_review": waits or f"status={first_item['status']}, next={snap.next}",
+        "waits_in_review": waits or f"status={review_item['status']}, next={snap.next}",
     }
 
     state_after = approve_graph(
         graph,
         run_id,
         ApprovalDecision(decision="approve", reason="Đồng ý xuất bản", reviewer="eval_reviewer"),
-        item_id="art-01",
+        item_id=review_id,
     )
     approved_ok = (
-        state_after["calendar"]["items"][0]["status"] == "approved"
+        state_after["calendar"]["items"][review_idx]["status"] == "approved"
         and any(
             e.get("event") == "decision"
             and e.get("action") == "approval"
             and e.get("decision") == "approve"
-            and e.get("item_id") == "art-01"
+            and e.get("item_id") == review_id
             for e in tracer.events
         )
     )
-    checks["approved_after_decision"] = (
-        approved_ok or f"status sau approve={state_after['calendar']['items'][0]['status']}"
-    )
+    after_status = state_after["calendar"]["items"][review_idx]["status"]
+    checks["approved_after_decision"] = approved_ok or f"status sau approve={after_status}"
     return checks
 
 
@@ -490,10 +495,17 @@ def _run_scenario_human_rejection(
         topics=[case["topic"]],
         auto_approve=False,
     )
+    items = state["calendar"]["items"]
+    review_idx = next(
+        (i for i, it in enumerate(items) if it.get("status") == "review"),
+        min(state.get("current_index", 0), len(items) - 1),
+    )
+    review_item = items[review_idx]
+    review_id = review_item["id"]
     checks: dict[str, bool | str] = {
         "waits_in_review": (
-            state["calendar"]["items"][0]["status"] == "review"
-            or f"status={state['calendar']['items'][0]['status']}"
+            review_item["status"] == "review"
+            or f"status={review_item['status']}"
         )
     }
 
@@ -503,43 +515,46 @@ def _run_scenario_human_rejection(
         graph,
         run_id,
         ApprovalDecision(decision="reject", reason=reason, reviewer="eval_reviewer"),
-        item_id="art-01",
+        item_id=review_id,
     )
-    write_starts_art1 = [
+    write_starts = [
         e
         for e in tracer.events
         if e.get("event") == "node"
         and e.get("name") == "write"
         and e.get("status") == "start"
-        and e.get("item_id") == "art-01"
+        and e.get("item_id") == review_id
     ]
     revises_ok = (
-        state_r1["calendar"]["items"][0]["status"] == "review"
-        and state_r1["current_index"] == 0
-        and len(write_starts_art1) == 2
+        state_r1["calendar"]["items"][review_idx]["status"] == "review"
+        and state_r1["current_index"] == review_idx
+        and len(write_starts) == 2
     )
+    r1_status = state_r1["calendar"]["items"][review_idx]["status"]
     checks["revises_on_first_reject"] = (
-        revises_ok
-        or f"status={state_r1['calendar']['items'][0]['status']}, writes={len(write_starts_art1)}"
+        revises_ok or f"status={r1_status}, writes={len(write_starts)}"
     )
 
-    # Từ chối lần 2 -> đánh dấu failed và chuyển sang art-02
+    # Từ chối lần 2 -> đánh dấu failed và chuyển sang bài tiếp theo
     state_r2 = approve_graph(
         graph,
         run_id,
         ApprovalDecision(decision="reject", reason="Vẫn chưa đạt", reviewer="eval_reviewer"),
-        item_id="art-01",
+        item_id=review_id,
     )
+    next_idx = state_r2["current_index"]
+    r2_items = state_r2["calendar"]["items"]
+    next_in_review = next_idx < len(r2_items) and r2_items[next_idx]["status"] == "review"
     fails_ok = (
-        state_r2["calendar"]["items"][0]["status"] == "failed"
-        and state_r2["current_index"] == 1
-        and state_r2["calendar"]["items"][1]["status"] == "review"
+        r2_items[review_idx]["status"] == "failed"
+        and next_idx > review_idx
+        and (next_in_review or next_idx >= len(r2_items))
     )
     checks["fails_on_second_reject"] = (
         fails_ok
         or (
-            f"art-01={state_r2['calendar']['items'][0]['status']}, "
-            f"idx={state_r2['current_index']}"
+            f"{review_id}={r2_items[review_idx]['status']}, "
+            f"idx={next_idx}"
         )
     )
     return checks
@@ -566,18 +581,23 @@ def _run_scenario_cross_session_memory(
     llm1 = None if live else ScriptedWorkflowLLM(kb)
     graph1 = build_graph(saver1, tracer=tracer1, llm=llm1, kb=kb, memory_store=memory_store)
 
-    start_graph(
+    state1 = start_graph(
         graph1,
         run1_id,
         brief="Thương hiệu Skyveil chuyên sơn chống nóng mái tôn.",
         topics=[case["topic"]],
         auto_approve=False,
     )
+    s1_items = state1["calendar"]["items"]
+    s1_review = next(
+        (it["id"] for it in s1_items if it.get("status") == "review"),
+        s1_items[min(state1.get("current_index", 0), len(s1_items) - 1)]["id"],
+    )
     approve_graph(
         graph1,
         run1_id,
         ApprovalDecision(decision="reject", reason=reason, reviewer="eval_reviewer"),
-        item_id="art-01",
+        item_id=s1_review,
     )
 
     saved_ok = any(

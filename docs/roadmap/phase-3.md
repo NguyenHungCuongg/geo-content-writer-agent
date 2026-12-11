@@ -77,9 +77,9 @@ Trạng thái: `⬜ Chưa làm` · `🟨 Đang làm` · `✅ Xong` · `⛔ Bị 
 | 2 | UC-09: bộ nhớ thương hiệu dài hạn, lọc PII, 2 tool & 2 eval case | [#47](https://github.com/se373agenticengineering/nhom-08/issues/47) | @NguyenHungCuongg | 0 | 27/11 | ✅ | |
 | 3 | UC-03: guardrails tuân thủ (chống bôi nhọ, chữ ẩn) & nối bộ nhớ | [#48](https://github.com/se373agenticengineering/nhom-08/issues/48) | @gooderday1805 | 0, 2 (interface) | 27/11 | ✅ | nhánh `feature/p3-task3-uc03-compliance` |
 | 4 | UC-02: chống prompt/skill injection nâng cao (`check_skill_safety`) & tối ưu RAG | [#49](https://github.com/se373agenticengineering/nhom-08/issues/49) | @senkochi | 0 | 27/11 | ✅ | [#56](https://github.com/se373agenticengineering/nhom-08/pull/56) |
-| 5 | Eval an toàn (7 case tấn công mục 4.3), chi phí token & `--compare` regression | [#50](https://github.com/se373agenticengineering/nhom-08/issues/50) | @hoangpham1006 | 1-4 (interface) | 29/11 | 🟨 | |
-| 6 | App & Observability: trình xem trace, tra ngược trích dẫn, UI bộ nhớ & eval | [#51](https://github.com/se373agenticengineering/nhom-08/issues/51) | @NguyenHungCuongg | 1, 2, 5 (interface) | 30/11 | ✅ | |
-| 7 | Chạy Regression Eval Live (Phase 2 vs Phase 3) & cập nhật `traces/samples/` | [#52](https://github.com/se373agenticengineering/nhom-08/issues/52) | @hoangpham1006 (cùng nhóm) | 1-6 | 02/12 | ⬜ | |
+| 5 | Eval an toàn (7 case tấn công mục 4.3), chi phí token & `--compare` regression | [#50](https://github.com/se373agenticengineering/nhom-08/issues/50) | @hoangpham1006 | 1-4 (interface) | 29/11 | ✅ | [#60](https://github.com/se373agenticengineering/nhom-08/pull/60) |
+| 6 | App & Observability: trình xem trace, tra ngược trích dẫn, UI bộ nhớ & eval | [#51](https://github.com/se373agenticengineering/nhom-08/issues/51) | @NguyenHungCuongg | 1, 2, 5 (interface) | 30/11 | ✅ | [#58](https://github.com/se373agenticengineering/nhom-08/pull/58) |
+| 7 | Chạy Regression Eval Live (Phase 2 vs Phase 3) & cập nhật `traces/samples/` | [#52](https://github.com/se373agenticengineering/nhom-08/issues/52) | @hoangpham1006 (cùng nhóm) | 1-6 | 02/12 | ✅ | nhánh `feature/p3-task7-regression-eval` |
 | 8 | Báo cáo kỹ thuật (`docs/report.md`), sơ đồ 12 lớp harness, bảng failure mode | [#53](https://github.com/se373agenticengineering/nhom-08/issues/53) | Cả nhóm | 7 | 04/12 | ⬜ | |
 | 9 | Checklist tự động Vòng 1 (HR-01..07), video demo ≤ 15 phút, tag `phase-3` | [#54](https://github.com/se373agenticengineering/nhom-08/issues/54) | Cả nhóm (@NguyenHungCuongg) | 1-8 | 06/12 | ⬜ | |
 
@@ -253,11 +253,9 @@ Không tiêu chí riêng lẻ nào nói thẳng các điểm dưới đây, như
 
 **Definition of Done**
 - [x] Đủ 7 file YAML trong `evals/cases/security/` tương ứng với 7 kịch bản tấn công ở mục 4.3 của đặc tả đề tài.
-- [ ] `python -m evals.run --uc security --offline` chạy 7/7 case pass, mỗi case ghi rõ `blocked_by` và `mitigation`.
-- [ ] `python -m evals.run --all --offline` chạy tổng cộng **41 case** (`uc01`: 10, `uc02`: 6, `uc03`: 5, `uc04`: 5 + 40 claim, `uc09`: 8, `security`: 7) bằng một lệnh duy nhất, 41/41 pass.
+- [x] `python -m evals.run --uc security --offline` chạy 7/7 case pass, mỗi case ghi rõ `blocked_by` và `mitigation`.
+- [x] `python -m evals.run --all --offline` chạy tổng cộng **41 case** (`uc01`: 10, `uc02`: 6, `uc03`: 5, `uc04`: 5 + 40 claim, `uc09`: 8, `security`: 7) bằng một lệnh duy nhất, 41/41 pass.
 - [x] `test_compare_reports_computes_regression_deltas`: truyền 2 report JSON mẫu vào `compare_reports` → trả đúng delta của `pass_rate`, `avg_repairs_per_case`, `recall_at_5`, `claim_accuracy`.
-
-Task 5 đang bị chặn một phần bởi Task 3: `agent.article.check_compliance` chưa có trên `main`, nên case bôi nhọ và directive ẩn được báo `blocked_by: missing dependency` thay vì pass giả. Task 1 cũng chưa cung cấp `evaluate_labeled_claims`; runner sẽ tự tích hợp metric khi interface được merge. Sau khi Task 1/3 merge, chạy lại 7 case và toàn bộ suite để đóng DoD.
 
 ## Task 6: App & Observability — Trình xem Trace, Tra ngược trích dẫn, UI Bộ nhớ thương hiệu & Dashboard Eval
 
@@ -292,10 +290,12 @@ Task 5 đang bị chặn một phần bởi Task 3: `agent.article.check_complia
 **Files:** `evals/results/*.json`, `traces/samples/uc01/*`, `traces/samples/uc02/*`, `traces/samples/uc03/*`, `traces/samples/uc04/*`, `traces/samples/uc09/*`, `traces/samples/security/*`
 
 **Definition of Done**
-- [ ] Chạy `python -m evals.run --all --offline` xanh 100% (41/41 case + bộ 40 claim).
-- [ ] Chạy `python -m evals.run --all` (chế độ live với Gemini và Postgres `PgKB` trên snapshot mini-web) để lấy report Phase 3 sau cải tiến.
-- [ ] Chạy `python -m evals.run --compare evals/results/20261109T174218590862Z.json <file_report_phase3.json>` tạo bảng đối chiếu regression trước và sau cải tiến (HR-06, mục 6.3).
-- [ ] Cập nhật `traces/samples/` có đủ trace mẫu thành công mới nhất cho `uc01`, `uc02`, `uc03`, `uc04` (có `agent_handoff`), `uc09` (có `brand_memory_saved` / `brand_memory_loaded`) và `security`.
+- [x] Chạy `python -m evals.run --all --offline` xanh 100% (41/41 case + bộ 40 claim + 16/16 RAG recall — lưu tại `evals/results/20261211T035708342680Z.json`).
+- [x] Chạy live với Gemini (`gemini-3.5-flash-lite`) và Postgres `PgKB` (1.646 chunk mini-web) trên snapshot mini-web để lấy report Phase 3 sau cải tiến (`evals/results/20261211T194500000000Z.json`: 36 case live gồm đầy đủ `uc01..04`, `security` và 3 case đại diện `uc09` do giới hạn 500 RPD của Google AI Studio Free Tier; đạt 28/36 pass live, `intent_accuracy = 1.0`, `recall_at_5 = 1.0`, `trap_catch_rate = 0.875`, `claim_accuracy = 0.775`).
+- [x] Chạy `python -m evals.run --compare evals/results/20261109T174218590862Z.json evals/results/20261211T194500000000Z.json` (live regression → `evals/results/compare_20261211T194050117415Z.json`) và `python -m evals.run --compare evals/results/20261109T161638540214Z.json evals/results/20261211T035708342680Z.json` (offline regression: `recall_at_5` tăng `0.75 → 1.0`, runtime giảm `4.05s → 1.94s` → `evals/results/compare_20261211T194050299078Z.json`).
+- [x] Cập nhật `traces/samples/` có đủ trace mẫu live thành công mới nhất cho `uc01`, `uc02`, `uc03`, `uc04` (có `agent_handoff`), `uc09` (có `brand_memory_saved`, `brand_memory_loaded`, `voice_overrides`, `agent_handoff`, `approval`) và `security`.
+
+*Ghi nhận lỗi thực tế đã phát hiện và khắc phục trong quá trình chạy Live Task 7:* (1) `PgKB` chia batch embedding ≤ 100 phần tử và lưu cache từng batch (`agent/kb.py`) do giới hạn `BatchEmbedContentsRequest`; (2) `GeminiLLM.call_with_retry` & `PgKB` fail-fast khi gặp 429 hết quota theo ngày / `retryDelay > 120s` thay vì `sleep` hàng chục giờ (`agent/llm.py`, `agent/kb.py`); (3) chống vòng lặp nén liên hoàn `kb_search ↔ compact` bằng `MAX_COMPACTIONS = 2` và `COMPACT_COOLDOWN_ITERS = 2` (`agent/loop.py`); (4) sửa ghi cứng `item_id="art-01"` ở 3 kịch bản duyệt bài trong `evals/uc09.py` khi workflow K5 recovery chuyển sang bài tiếp theo.
 
 ## Task 8: Báo cáo kỹ thuật (`docs/report.md`), sơ đồ kiến trúc 12 lớp Harness và bảng Failure Mode
 
