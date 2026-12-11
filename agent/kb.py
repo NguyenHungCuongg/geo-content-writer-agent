@@ -396,7 +396,11 @@ class PgKB:
         self.mode = mode
         self.embed = embed
 
+    EMBED_BATCH_SIZE = 100
+
     def _default_gemini_embed(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
         load_dotenv()
         api_key = require_env(os.environ, "GEMINI_API_KEY")
         model = require_env(os.environ, "GEMINI_EMBED_MODEL")
@@ -404,30 +408,34 @@ class PgKB:
             api_key=api_key,
             http_options=types.HttpOptions(timeout=30_000),
         )
-        from agent.llm import retry_delay
+        from agent.llm import is_long_quota_exhausted, retry_delay
         from agent.tools import RETRYABLE_CODES
 
         max_retries = 5
-        for attempt in range(max_retries + 1):
-            try:
-                resp = client.models.embed_content(
-                    model=model,
-                    contents=texts,
-                    config=types.EmbedContentConfig(output_dimensionality=768),
-                )
-                return [e.values for e in resp.embeddings or []]
-            except errors.APIError as e:
-                if e.code not in RETRYABLE_CODES and e.code != 429:
-                    raise
-                if attempt == max_retries:
-                    raise
-                delay = retry_delay(e)
-                time.sleep(max(delay, 2.0 * (2**attempt)))
-            except httpx.TransportError:
-                if attempt == max_retries:
-                    raise
-                time.sleep(2.0 * (2**attempt))
-        return []
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), self.EMBED_BATCH_SIZE):
+            batch = texts[start : start + self.EMBED_BATCH_SIZE]
+            for attempt in range(max_retries + 1):
+                try:
+                    resp = client.models.embed_content(
+                        model=model,
+                        contents=batch,
+                        config=types.EmbedContentConfig(output_dimensionality=768),
+                    )
+                    vectors.extend(e.values for e in resp.embeddings or [])
+                    break
+                except errors.APIError as e:
+                    if e.code not in RETRYABLE_CODES and e.code != 429:
+                        raise
+                    delay = retry_delay(e)
+                    if is_long_quota_exhausted(e, delay) or attempt == max_retries:
+                        raise
+                    time.sleep(max(delay, 2.0 * (2**attempt)))
+                except httpx.TransportError:
+                    if attempt == max_retries:
+                        raise
+                    time.sleep(2.0 * (2**attempt))
+        return vectors
 
     def _get_embeddings(self, texts: list[str]) -> list[list[float]]:
         """Lấy embedding với cache trong Postgres qua bảng embedding_cache (D-04, Task 4)."""
@@ -457,37 +465,39 @@ class PgKB:
                 elif isinstance(vec, (list, tuple)):
                     cached_vectors[h] = [float(x) for x in vec]
 
-        # 2. Xác định các text chưa có trong cache
-        missing_indices: list[int] = []
+        # 2. Xác định các text duy nhất chưa có trong cache
+        missing_hashes: list[str] = []
         missing_texts: list[str] = []
-        for i, h in enumerate(hashes):
-            if h not in cached_vectors:
-                missing_indices.append(i)
-                missing_texts.append(texts[i])
+        seen_missing: set[str] = set()
+        for text_val, h in zip(texts, hashes, strict=True):
+            if h not in cached_vectors and h not in seen_missing:
+                seen_missing.add(h)
+                missing_hashes.append(h)
+                missing_texts.append(text_val)
 
-        # 3. Gọi embedder cho các text còn thiếu
+        # 3. Gọi embedder theo từng batch <= 100 và lưu cache ngay từng batch
         if missing_texts:
             embed_fn = self.embed if self.embed is not None else self._default_gemini_embed
-            new_vectors = embed_fn(missing_texts)
-            if len(new_vectors) != len(missing_texts):
-                raise RuntimeError(
-                    f"embedder trả {len(new_vectors)} vector cho {len(missing_texts)} câu"
-                )
-
-            with self.conn.cursor() as cur:
-                missing_hashes = [hashes[i] for i in missing_indices]
-                for _text_val, h, vec in zip(
-                    missing_texts, missing_hashes, new_vectors, strict=True
-                ):
-                    cur.execute(
-                        """
-                        INSERT INTO embedding_cache (model, sha256, embedding)
-                        VALUES (%s, %s, %s)
-                        ON CONFLICT (model, sha256) DO NOTHING
-                        """,
-                        (model_name, h, vec),
+            for start in range(0, len(missing_texts), self.EMBED_BATCH_SIZE):
+                batch_texts = missing_texts[start : start + self.EMBED_BATCH_SIZE]
+                batch_hashes = missing_hashes[start : start + self.EMBED_BATCH_SIZE]
+                new_vectors = embed_fn(batch_texts)
+                if len(new_vectors) != len(batch_texts):
+                    raise RuntimeError(
+                        f"embedder trả {len(new_vectors)} vector cho {len(batch_texts)} câu"
                     )
-                    cached_vectors[h] = vec
+
+                with self.conn.cursor() as cur:
+                    for h, vec in zip(batch_hashes, new_vectors, strict=True):
+                        cur.execute(
+                            """
+                            INSERT INTO embedding_cache (model, sha256, embedding)
+                            VALUES (%s, %s, %s)
+                            ON CONFLICT (model, sha256) DO NOTHING
+                            """,
+                            (model_name, h, vec),
+                        )
+                        cached_vectors[h] = vec
 
         return [cached_vectors[h] for h in hashes]
 

@@ -149,3 +149,27 @@ def test_check_checkpoint_flags_missing_sections():
     no_next = {**valid, "next_action": ""}
     assert len(check_checkpoint(no_next)) == 1
 
+
+def test_compaction_cooldown_and_cap_prevent_thrashing():
+    """Ngưỡng compact rất nhỏ không được nén liên tiếp mỗi vòng làm model quên kết quả tool."""
+    llm = FakeLLM(
+        tool_call(1, 500),   # vòng 1: vượt ngưỡng -> compact lần 1
+        text(CHECKPOINT),
+        tool_call(2, 500),   # vòng 2: đang cooldown -> không nén, model giữ được kết quả tool 2
+        tool_call(3, 500),   # vòng 3: hết cooldown -> compact lần 2 (chạm trần MAX_COMPACTIONS=2)
+        text(CHECKPOINT),
+        tool_call(4, 500),   # vòng 4: đã đạt trần -> không nén nữa
+        tool_call(5, 500),   # vòng 5: đã đạt trần -> không nén nữa
+        text("xong"),
+        text('{"value": 7}'),
+    )
+    tracer = Tracer("test")
+    result = run(llm, tracer, tools=[ECHO], compact_at_tokens=50, max_iterations=10)
+
+    assert result.output == Answer(value=7)
+    compacts = [e for e in tracer.events if e.get("action") == "compact"]
+    assert len(compacts) == 2
+    # Ở lượt gọi tool_call(3) (call index 3), lịch sử vẫn còn kết quả tool 2 vì vòng 2 không bị nén
+    assert len(llm.calls[3]["messages"]) == 3
+
+

@@ -33,6 +33,10 @@ from agent.tools import Tool, ToolResult
 from agent.trace import Tracer
 
 LOOP_REPEAT_LIMIT = 3
+# Giới hạn số lần nén và khoảng nghỉ giữa 2 lần nén trong một AgentRun để tránh vòng lặp
+# gọi tool -> nén ngay -> quên kết quả tool -> gọi lại cùng tool khi compact_at_tokens nhỏ.
+MAX_COMPACTIONS = 2
+COMPACT_COOLDOWN_ITERS = 2
 
 FINALIZE_PROMPT = "Đã đủ thông tin. Trả kết quả cuối cùng dưới dạng JSON đúng schema được yêu cầu."
 REPAIR_PROMPT = "Kết quả chưa hợp lệ: {error}. Sửa các lỗi trên và trả lại TOÀN BỘ JSON."
@@ -158,6 +162,8 @@ class AgentRun:
 
         tools_by_name = {t.name: t for t in tools}
         call_counts = Counter()
+        compactions = 0
+        last_compact_iteration = -COMPACT_COOLDOWN_ITERS
 
         for iteration in range(1, max_iterations + 1):
             response = self.call_llm(tools=list(tools))
@@ -176,9 +182,17 @@ class AgentRun:
                 if result.ok:
                     self.observations.append({"tool": call.name, "data": result.data})
 
-            # Đọc lại dữ liệu đã bị bỏ khi nén là hành vi đúng, không phải vòng lặp.
-            if (compact_at_tokens is not None and response.input_tokens >= compact_at_tokens
-                    and self.compact(response.input_tokens)):
+            # Đọc lại dữ liệu đã bị bỏ khi nén là hành vi đúng, không phải vòng lặp;
+            # nhưng giới hạn số lần nén và cooldown để model kịp dùng kết quả tool mới.
+            can_compact = (
+                compact_at_tokens is not None
+                and response.input_tokens >= compact_at_tokens
+                and compactions < MAX_COMPACTIONS
+                and (iteration - last_compact_iteration) >= COMPACT_COOLDOWN_ITERS
+            )
+            if can_compact and self.compact(response.input_tokens):
+                compactions += 1
+                last_compact_iteration = iteration
                 call_counts.clear()
 
         self.stop("max_iterations", f"Agent chưa xong sau {max_iterations} vòng")

@@ -430,3 +430,22 @@ def test_row_to_chunk_tuple_formats():
     assert c9.content_hash == ""
     assert c9.suspicious is True
 
+
+def test_pgkb_batches_embeddings_over_100_chunks(db):
+    """Gemini BatchEmbedContents giới hạn <= 100 mục/batch; PgKB phải chia nhỏ batch."""
+    batch_sizes: list[int] = []
+
+    def batch_recording_embed(texts: list[str]) -> list[list[float]]:
+        batch_sizes.append(len(texts))
+        return [[0.05] * 768 for _ in texts]
+
+    batch_recording_embed.model = "test-batch-768"  # type: ignore[attr-defined]
+    kb = PgKB(db, embed=batch_recording_embed)
+
+    texts = [f"Đoạn văn bản số {i} về sơn chống nóng mái tôn." for i in range(235)]
+    vectors = kb._get_embeddings(texts)
+
+    assert len(vectors) == 235
+    assert batch_sizes == [100, 100, 35]
+
+
