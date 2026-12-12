@@ -6,7 +6,10 @@ import {
   countPendingApprovals,
   formatHashRoute,
   parseHashRoute,
+  reconcileRunStatus,
+  resolveDeepLinkAction,
   UC_BUSINESS_META,
+  WORKFLOW_TO_UC,
 } from '../lib/navigation'
 import type { PageId, WorkflowKey } from '../lib/navigation'
 import {
@@ -49,6 +52,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [memoryVersion, setMemoryVersion] = useState(0)
 
   const closersRef = useRef<Partial<Record<WorkflowKey, () => void>>>({})
+  const attachedRunIdsRef = useRef<Record<WorkflowKey, string | null>>({
+    brand: null,
+    research: null,
+    studio_write: null,
+    studio_check: null,
+    editorial: null,
+  })
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
 
   const setShowUcBadges = useCallback((value: boolean) => {
     setShowUcBadgesState(value)
@@ -83,10 +94,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  const scheduleRefreshRuns = useCallback(() => {
+    void refreshRuns()
+    const timer = setTimeout(() => {
+      timersRef.current.delete(timer)
+      void refreshRuns()
+    }, 800)
+    timersRef.current.add(timer)
+  }, [refreshRuns])
+
   const attachWorkflowStream = useCallback(
     (workflow: WorkflowKey, runId: string, opts?: { reset?: boolean }) => {
       closersRef.current[workflow]?.()
       closersRef.current[workflow] = undefined
+      attachedRunIdsRef.current[workflow] = runId
 
       updateStream(workflow, (prev) => ({
         runId,
@@ -101,21 +122,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         (event) => {
           if (event.event === 'node' || event.uc === 'uc09') seenNode = true
 
+          let terminalOrPauseStatus: 'awaiting_approval' | 'done' | 'failed' | null = null
+          if (event.event === 'decision' && event.action === 'await_approval') {
+            terminalOrPauseStatus = 'awaiting_approval'
+          } else if (event.event === 'output') {
+            if (!seenNode || event.uc === 'uc09' || 'calendar' in event) {
+              terminalOrPauseStatus = 'done'
+            }
+          } else if (event.event === 'error') {
+            terminalOrPauseStatus = 'failed'
+          }
+
           updateStream(workflow, (prev) => {
             if (prev.runId !== runId) return prev
-            let nextStatus = prev.status
-            if (event.event === 'decision' && event.action === 'await_approval') {
-              nextStatus = 'awaiting_approval'
-            } else if (event.event === 'output') {
-              if (!seenNode || event.uc === 'uc09' || 'calendar' in event) {
-                nextStatus = 'done'
-              }
-            } else if (event.event === 'error') {
-              nextStatus = 'failed'
-            }
             return {
               ...prev,
-              status: nextStatus,
+              status: terminalOrPauseStatus ?? prev.status,
               events: [...prev.events, event],
             }
           })
@@ -131,12 +153,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               topic: ps.prompts[0]?.topic || '',
             })
           }
-          if (
-            event.event === 'error' ||
-            (event.event === 'decision' && event.action === 'await_approval') ||
-            (event.event === 'output' && (!seenNode || event.uc === 'uc09' || 'calendar' in event))
-          ) {
-            void refreshRuns()
+          if (terminalOrPauseStatus) {
+            const uc = WORKFLOW_TO_UC[workflow]
+            setRuns((prev) => reconcileRunStatus(prev, runId, uc, terminalOrPauseStatus))
+            scheduleRefreshRuns()
           }
         },
         () => {
@@ -148,13 +168,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         },
       )
     },
-    [refreshRuns, updateStream],
+    [scheduleRefreshRuns, updateStream],
   )
 
   const startWorkflowRun = useCallback(
     async (workflow: WorkflowKey, starter: () => Promise<string>): Promise<string | null> => {
       closersRef.current[workflow]?.()
       closersRef.current[workflow] = undefined
+      attachedRunIdsRef.current[workflow] = null
       updateStream(workflow, () => ({
         runId: null,
         status: 'running',
@@ -163,7 +184,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }))
       try {
         const id = await starter()
+        const current = parseHashRoute(window.location.hash)
+        const nextHash = formatHashRoute(current.page, { subTab: current.subTab, runId: id })
+        if (window.location.hash !== nextHash) {
+          window.history.replaceState(null, '', nextHash)
+        }
         attachWorkflowStream(workflow, id, { reset: true })
+        setRuns((prev) => reconcileRunStatus(prev, id, WORKFLOW_TO_UC[workflow], 'running'))
         void refreshRuns()
         return id
       } catch (err) {
@@ -230,13 +257,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [navigate],
   )
 
-  // Cleanup SSE streams on unmount
+  // Cleanup SSE streams and timers on unmount
   useEffect(() => {
     const closers = closersRef.current
+    const timers = timersRef.current
     return () => {
       for (const close of Object.values(closers)) {
         close?.()
       }
+      for (const t of timers) {
+        clearTimeout(t)
+      }
+      timers.clear()
     }
   }, [])
 
@@ -274,35 +306,31 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   // Restore deep-linked runId from initial hash if present
   useEffect(() => {
-    const deepRunId = initialRoute.runId
-    if (!deepRunId) return
-    const mapPageToWorkflow: Partial<Record<PageId, WorkflowKey>> = {
-      brand: 'brand',
-      research: 'research',
-      studio: initialRoute.subTab === 'check' ? 'studio_check' : 'studio_write',
-      editorial: 'editorial',
-    }
-    const wf = mapPageToWorkflow[initialRoute.page]
-    if (!wf) return
+    const action = resolveDeepLinkAction(window.location.hash, attachedRunIdsRef.current)
+    if (!action) return
     let cancelled = false
     queueMicrotask(() => {
-      if (!cancelled) attachWorkflowStream(wf, deepRunId, { reset: true })
+      if (!cancelled) attachWorkflowStream(action.workflow, action.runId, { reset: true })
     })
     return () => {
       cancelled = true
     }
-  }, [attachWorkflowStream, initialRoute])
+  }, [attachWorkflowStream])
 
-  // Sync browser Back/Forward hash navigation
+  // Sync browser Back/Forward hash navigation (including ?run= trace replay)
   useEffect(() => {
     function onHashChange() {
       const parsed = parseHashRoute(window.location.hash)
       setPage(parsed.page)
       setSubTab(parsed.subTab)
+      const action = resolveDeepLinkAction(window.location.hash, attachedRunIdsRef.current)
+      if (action) {
+        attachWorkflowStream(action.workflow, action.runId, { reset: true })
+      }
     }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
-  }, [])
+  }, [attachWorkflowStream])
 
   const pendingApprovalCount = useMemo(() => countPendingApprovals(runs), [runs])
 

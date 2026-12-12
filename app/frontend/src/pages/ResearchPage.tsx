@@ -4,8 +4,8 @@ import { startRunUC02 } from '../api'
 import type { ResearchReport } from '../api'
 import { RunProgressRail } from '../components/RunProgressRail'
 import { UcBadge } from '../components/UcBadge'
-import { PlayIcon, PlusIcon, ShieldIcon, SparklesIcon } from '../Icons'
-import { getNavItem } from '../lib/navigation'
+import { AlertIcon, PlayIcon, PlusIcon, ShieldIcon, SparklesIcon } from '../Icons'
+import { getConfigHealthNotice, getNavItem } from '../lib/navigation'
 import { ResearchReportView } from '../Results'
 import { useWorkspace } from '../state/workspaceContext'
 import { TraceInspector } from '../TraceInspector'
@@ -118,6 +118,7 @@ export function ResearchPage() {
     subTab,
     navigate,
     config,
+    configError,
     streams,
     startWorkflowRun,
     researchSeed,
@@ -143,6 +144,7 @@ export function ResearchPage() {
   }
 
   const allowlist = config?.allowlist ?? { A: [], B: [], C: [] }
+  const sourcesNotice = getConfigHealthNotice(configError, allowlist)
 
   return (
     <div className="section-block">
@@ -224,6 +226,20 @@ export function ResearchPage() {
 
       {activeTab === 'sources' && (
         <section className="section-block">
+          {sourcesNotice && (
+            <div className="alert alert--warning" role="alert">
+              <div className="alert__head">
+                <AlertIcon />
+                <h3>
+                  {sourcesNotice.kind === 'error'
+                    ? 'Không tải được danh sách nguồn tin cậy'
+                    : 'Chưa có tên miền nào trong Allowlist'}
+                </h3>
+              </div>
+              <p>{sourcesNotice.message}</p>
+            </div>
+          )}
+
           <div className="alert alert--info" role="note">
             <div className="alert__head">
               <ShieldIcon />

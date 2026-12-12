@@ -3,7 +3,11 @@ import test from 'node:test'
 import {
   countPendingApprovals,
   formatHashRoute,
+  getConfigHealthNotice,
   parseHashRoute,
+  reconcileRunStatus,
+  resolveDeepLinkAction,
+  resolveStudioView,
   UC_BUSINESS_META,
 } from './navigation.ts'
 import { deriveProgressStages, describeEventMeta } from './events.ts'
@@ -93,4 +97,107 @@ test('describeEventMeta formats await_approval clearly', () => {
   })
   assert.equal(meta.tone, 'warning')
   assert.match(meta.text, /art-01/)
+})
+
+test('resolveStudioView targets studio_check trace and rail during 1-click fact-check after UC-03', () => {
+  const writeId = '1'.repeat(32)
+  const checkId = '2'.repeat(32)
+
+  // User is in write mode, clicked 1-click Fact-check -> canvasTab is factcheck
+  const duringCheck = resolveStudioView({
+    mode: 'write',
+    canvasTab: 'factcheck',
+    traceTarget: 'studio_check',
+    writeRunId: writeId,
+    checkRunId: checkId,
+    hasArticle: true,
+    hasReport: false,
+  })
+  assert.equal(duringCheck.railWorkflow, 'studio_check')
+  assert.equal(duringCheck.activeTraceRunId, checkId)
+
+  // User opens Trace while inspecting fact-check -> must show checkId, NOT writeId
+  const onTrace = resolveStudioView({
+    mode: 'write',
+    canvasTab: 'trace',
+    traceTarget: 'studio_check',
+    writeRunId: writeId,
+    checkRunId: checkId,
+    hasArticle: true,
+    hasReport: true,
+  })
+  assert.equal(onTrace.activeTraceRunId, checkId)
+  assert.equal(onTrace.closeTraceTab, 'factcheck')
+
+  // Closing Trace in standalone check mode returns to factcheck, not empty article
+  const standaloneCheck = resolveStudioView({
+    mode: 'check',
+    canvasTab: 'trace',
+    traceTarget: 'studio_check',
+    writeRunId: null,
+    checkRunId: checkId,
+    hasArticle: false,
+    hasReport: true,
+  })
+  assert.equal(standaloneCheck.closeTraceTab, 'factcheck')
+})
+
+test('resolveDeepLinkAction replays runId on hashchange when workflow is not yet attached', () => {
+  const runId = 'b'.repeat(32)
+  assert.deepEqual(
+    resolveDeepLinkAction(`#editorial?tab=approvals&run=${runId}`, {
+      brand: null,
+      research: null,
+      studio_write: null,
+      studio_check: null,
+      editorial: null,
+    }),
+    { workflow: 'editorial', runId },
+  )
+  assert.equal(
+    resolveDeepLinkAction(`#editorial?tab=approvals&run=${runId}`, {
+      brand: null,
+      research: null,
+      studio_write: null,
+      studio_check: null,
+      editorial: runId,
+    }),
+    null,
+  )
+  assert.deepEqual(
+    resolveDeepLinkAction(`#studio?tab=check&run=${runId}`, {
+      brand: null,
+      research: null,
+      studio_write: null,
+      studio_check: null,
+      editorial: null,
+    }),
+    { workflow: 'studio_check', runId },
+  )
+})
+
+test('reconcileRunStatus optimistically updates awaiting_approval so badge count never races', () => {
+  const runId = 'c'.repeat(32)
+  const initial = [{ run_id: runId, uc: 'uc09', status: 'running', created_at: '2026-12-12T00:00:00Z' }]
+  const updated = reconcileRunStatus(initial, runId, 'uc09', 'awaiting_approval')
+  assert.equal(countPendingApprovals(updated), 1)
+
+  const inserted = reconcileRunStatus([], runId, 'uc09', 'awaiting_approval')
+  assert.equal(countPendingApprovals(inserted), 1)
+  assert.equal(inserted[0].run_id, runId)
+})
+
+test('getConfigHealthNotice surfaces configError and empty allowlist explicitly', () => {
+  assert.deepEqual(
+    getConfigHealthNotice('Backend offline', { A: [], B: [], C: [] }),
+    { kind: 'error', message: 'Backend offline' },
+  )
+  assert.equal(
+    getConfigHealthNotice(null, { A: [], B: [], C: [] })?.kind,
+    'empty_allowlist',
+  )
+  assert.equal(
+    getConfigHealthNotice(null, { A: ['moc.gov.vn'], B: [], C: [] }),
+    null,
+  )
 })

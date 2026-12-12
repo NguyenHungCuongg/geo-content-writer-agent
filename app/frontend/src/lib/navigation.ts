@@ -187,3 +187,107 @@ export function countPendingApprovals(runs: Array<{ uc: string; status: string }
 export function getNavItem(page: PageId): NavItem {
   return NAV_ITEMS.find((item) => item.id === page) ?? NAV_ITEMS[0]
 }
+
+export const WORKFLOW_TO_UC: Record<WorkflowKey, string> = {
+  brand: 'uc01',
+  research: 'uc02',
+  studio_write: 'uc03',
+  studio_check: 'uc04',
+  editorial: 'uc09',
+}
+
+export function resolveDeepLinkAction(
+  hash: string,
+  attachedRunIds: Record<WorkflowKey, string | null>,
+): { workflow: WorkflowKey; runId: string } | null {
+  const parsed = parseHashRoute(hash)
+  if (!parsed.runId) return null
+  const mapPageToWorkflow: Partial<Record<PageId, WorkflowKey>> = {
+    brand: 'brand',
+    research: 'research',
+    studio: parsed.subTab === 'check' ? 'studio_check' : 'studio_write',
+    editorial: 'editorial',
+  }
+  const workflow = mapPageToWorkflow[parsed.page]
+  if (!workflow) return null
+  if (attachedRunIds[workflow] === parsed.runId) return null
+  return { workflow, runId: parsed.runId }
+}
+
+export function reconcileRunStatus<
+  T extends { run_id: string; uc: string; status: string; created_at: string },
+>(runs: T[], runId: string, uc: string, nextStatus: string): T[] {
+  const idx = runs.findIndex((r) => r.run_id === runId)
+  if (idx >= 0) {
+    return runs.map((r, i) => (i === idx ? { ...r, status: nextStatus } : r))
+  }
+  return [
+    {
+      run_id: runId,
+      uc,
+      status: nextStatus,
+      created_at: new Date().toISOString(),
+    } as T,
+    ...runs,
+  ]
+}
+
+export function resolveStudioView(params: {
+  mode: 'write' | 'check'
+  canvasTab: 'article' | 'factcheck' | 'trace'
+  traceTarget: 'studio_write' | 'studio_check'
+  writeRunId: string | null
+  checkRunId: string | null
+  hasArticle: boolean
+  hasReport: boolean
+}): {
+  railWorkflow: 'studio_write' | 'studio_check'
+  activeTraceRunId: string | null
+  closeTraceTab: 'article' | 'factcheck'
+} {
+  const isCheckContext =
+    params.mode === 'check' ||
+    params.canvasTab === 'factcheck' ||
+    (params.canvasTab === 'trace' && params.traceTarget === 'studio_check')
+
+  const railWorkflow: 'studio_write' | 'studio_check' = isCheckContext
+    ? 'studio_check'
+    : 'studio_write'
+
+  const activeTraceRunId =
+    params.traceTarget === 'studio_check'
+      ? params.checkRunId ?? params.writeRunId
+      : params.writeRunId ?? params.checkRunId
+
+  const closeTraceTab: 'article' | 'factcheck' =
+    params.traceTarget === 'studio_check' ||
+    params.mode === 'check' ||
+    (!params.hasArticle && params.hasReport)
+      ? 'factcheck'
+      : 'article'
+
+  return { railWorkflow, activeTraceRunId, closeTraceTab }
+}
+
+export type ConfigHealthNotice =
+  | { kind: 'error'; message: string }
+  | { kind: 'empty_allowlist'; message: string }
+
+export function getConfigHealthNotice(
+  configError: string | null,
+  allowlist: { A: string[]; B: string[]; C: string[] },
+): ConfigHealthNotice | null {
+  if (configError) {
+    return { kind: 'error', message: configError }
+  }
+  const total = allowlist.A.length + allowlist.B.length + allowlist.C.length
+  if (total === 0) {
+    return {
+      kind: 'empty_allowlist',
+      message:
+        'Danh sách nguồn tin cậy đang trống. Kiểm tra tệp data/allowlist.yaml trên máy chủ.',
+    }
+  }
+  return null
+}
+

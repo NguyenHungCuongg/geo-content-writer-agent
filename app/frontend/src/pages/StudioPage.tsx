@@ -7,7 +7,7 @@ import { RunProgressRail } from '../components/RunProgressRail'
 import { UcBadge } from '../components/UcBadge'
 import { FactCheckPanel } from '../FactCheckPanel'
 import { PenIcon, PlayIcon, ShieldIcon, TraceIcon } from '../Icons'
-import { getNavItem } from '../lib/navigation'
+import { getNavItem, resolveStudioView } from '../lib/navigation'
 import { useWorkspace } from '../state/workspaceContext'
 import { TraceInspector } from '../TraceInspector'
 
@@ -120,7 +120,17 @@ export function StudioPage() {
   } = useWorkspace()
 
   const mode: StudioMode = subTab === 'check' ? 'check' : 'write'
+  const [prevMode, setPrevMode] = useState<StudioMode>(mode)
   const [canvasTab, setCanvasTab] = useState<CanvasTab>(mode === 'check' ? 'factcheck' : 'article')
+  const [traceTarget, setTraceTarget] = useState<'studio_write' | 'studio_check'>(
+    mode === 'check' ? 'studio_check' : 'studio_write',
+  )
+
+  if (mode !== prevMode) {
+    setPrevMode(mode)
+    setCanvasTab(mode === 'check' ? 'factcheck' : 'article')
+    setTraceTarget(mode === 'check' ? 'studio_check' : 'studio_write')
+  }
 
   // PromptSet loader state
   const [manualRunId, setManualRunId] = useState('')
@@ -149,6 +159,7 @@ export function StudioPage() {
   function selectMode(next: StudioMode) {
     navigate('studio', { subTab: next })
     setCanvasTab(next === 'check' ? 'factcheck' : 'article')
+    setTraceTarget(next === 'check' ? 'studio_check' : 'studio_write')
   }
 
   async function handleSelectBrandRun(runId: string) {
@@ -169,12 +180,14 @@ export function StudioPage() {
     if (!activePromptSet) return
     const selectedPrompts = activePromptSet.set.prompts.filter((p) => selectedIds.includes(p.id))
     setCanvasTab('article')
+    setTraceTarget('studio_write')
     await startWorkflowRun('studio_write', () => startRunUC03(topic, selectedPrompts))
   }
 
   async function handleFactCheckGenerated() {
     if (!generatedArticle) return
     setCanvasTab('factcheck')
+    setTraceTarget('studio_check')
     await startWorkflowRun('studio_check', () => startRunUC04(generatedArticle))
   }
 
@@ -196,13 +209,19 @@ export function StudioPage() {
       notes: [],
     }
     setCanvasTab('factcheck')
+    setTraceTarget('studio_check')
     await startWorkflowRun('studio_check', () => startRunUC04(standaloneArticle))
   }
 
-  const activeTraceRunId =
-    canvasTab === 'factcheck'
-      ? checkStream.runId ?? writeStream.runId
-      : writeStream.runId ?? checkStream.runId
+  const { railWorkflow, activeTraceRunId, closeTraceTab } = resolveStudioView({
+    mode,
+    canvasTab,
+    traceTarget,
+    writeRunId: writeStream.runId,
+    checkRunId: checkStream.runId,
+    hasArticle: Boolean(generatedArticle),
+    hasReport: Boolean(claimReport),
+  })
 
   return (
     <div className="section-block">
@@ -376,10 +395,13 @@ export function StudioPage() {
           </section>
 
           <RunProgressRail
-            workflow={mode === 'check' ? 'studio_check' : 'studio_write'}
-            title={mode === 'check' ? 'Tiến độ kiểm chứng' : 'Tiến độ tạo bài'}
+            workflow={railWorkflow}
+            title={railWorkflow === 'studio_check' ? 'Tiến độ kiểm chứng' : 'Tiến độ tạo bài'}
             showingTrace={canvasTab === 'trace'}
-            onToggleTrace={() => setCanvasTab((t) => (t === 'trace' ? 'article' : 'trace'))}
+            onToggleTrace={() => {
+              setTraceTarget(railWorkflow)
+              setCanvasTab((t) => (t === 'trace' ? closeTraceTab : 'trace'))
+            }}
           />
         </aside>
 
@@ -404,7 +426,10 @@ export function StudioPage() {
                     role="tab"
                     className="subtab-btn"
                     aria-selected={canvasTab === 'article'}
-                    onClick={() => setCanvasTab('article')}
+                    onClick={() => {
+                      setCanvasTab('article')
+                      setTraceTarget('studio_write')
+                    }}
                   >
                     Bản thảo &amp; Trích dẫn
                     {generatedArticle && (
@@ -416,7 +441,10 @@ export function StudioPage() {
                     role="tab"
                     className="subtab-btn"
                     aria-selected={canvasTab === 'factcheck'}
-                    onClick={() => setCanvasTab('factcheck')}
+                    onClick={() => {
+                      setCanvasTab('factcheck')
+                      setTraceTarget('studio_check')
+                    }}
                   >
                     Kiểm chứng sự thật
                     {claimReport && (
@@ -486,10 +514,33 @@ export function StudioPage() {
                 ))}
 
               {canvasTab === 'trace' && activeTraceRunId && (
-                <TraceInspector
-                  runId={activeTraceRunId}
-                  onClose={() => setCanvasTab(generatedArticle ? 'article' : 'factcheck')}
-                />
+                <div className="section-block">
+                  {writeStream.runId && checkStream.runId && (
+                    <div className="row-actions">
+                      <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>
+                        Chọn phiên trace:
+                      </span>
+                      <button
+                        type="button"
+                        className={`btn btn--compact ${traceTarget === 'studio_write' ? 'btn--primary' : 'btn--quiet'}`}
+                        onClick={() => setTraceTarget('studio_write')}
+                      >
+                        Soạn bài ({writeStream.runId.slice(0, 8)})
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn--compact ${traceTarget === 'studio_check' ? 'btn--primary' : 'btn--quiet'}`}
+                        onClick={() => setTraceTarget('studio_check')}
+                      >
+                        Kiểm chứng ({checkStream.runId.slice(0, 8)})
+                      </button>
+                    </div>
+                  )}
+                  <TraceInspector
+                    runId={activeTraceRunId}
+                    onClose={() => setCanvasTab(closeTraceTab)}
+                  />
+                </div>
               )}
             </>
           )}

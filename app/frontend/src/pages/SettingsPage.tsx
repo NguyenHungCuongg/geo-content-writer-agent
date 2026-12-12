@@ -1,6 +1,6 @@
 import { UcBadge } from '../components/UcBadge'
-import { ArrowRightIcon, ShieldIcon } from '../Icons'
-import { getNavItem } from '../lib/navigation'
+import { AlertIcon, ArrowRightIcon, ShieldIcon } from '../Icons'
+import { getConfigHealthNotice, getNavItem } from '../lib/navigation'
 import type { PageId } from '../lib/navigation'
 import { useWorkspace } from '../state/workspaceContext'
 
@@ -55,10 +55,11 @@ const UC_COVERAGE_ROWS: Array<{
 ]
 
 export function SettingsPage() {
-  const { config, showUcBadges, setShowUcBadges, navigate } = useWorkspace()
+  const { config, configError, showUcBadges, setShowUcBadges, navigate } = useWorkspace()
   const nav = getNavItem('settings')
   const gov = config?.governance
   const allowlist = config?.allowlist ?? { A: [], B: [], C: [] }
+  const healthNotice = getConfigHealthNotice(configError, allowlist)
 
   return (
     <div className="section-block">
@@ -78,8 +79,26 @@ export function SettingsPage() {
             <ShieldIcon />
             <h2>Quy chuẩn vận hành &amp; Lớp bảo vệ (Guardrails)</h2>
           </div>
-          <span className="badge badge--success">Đang bật toàn hệ thống</span>
+          {configError ? (
+            <span className="badge badge--warning">Mất kết nối cấu hình</span>
+          ) : (
+            <span className="badge badge--success">Đang bật toàn hệ thống</span>
+          )}
         </div>
+
+        {healthNotice && (
+          <div className="alert alert--warning" role="alert">
+            <div className="alert__head">
+              <AlertIcon />
+              <h3>
+                {healthNotice.kind === 'error'
+                  ? 'Không tải được cấu hình từ máy chủ'
+                  : 'Chưa có tên miền trong danh sách nguồn tin cậy'}
+              </h3>
+            </div>
+            <p>{healthNotice.message}</p>
+          </div>
+        )}
 
         <dl className="meta-grid">
           <div className="meta-row">
