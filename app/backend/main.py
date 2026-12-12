@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Annotated, Any
 from uuid import uuid4
 
+import yaml
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
 from fastapi import Path as UrlPath
 from fastapi.responses import JSONResponse
@@ -77,7 +78,10 @@ RUN_ID_PATTERN = r"^[0-9a-f]{32}$"
 
 # Cho phép test monkeypatch `main.TRACES_DIR`; mặc định theo `agent.trace.TRACES_DIR`.
 TRACES_DIR: Path = _DEFAULT_TRACES_DIR
-EVALS_RESULTS_DIR: Path = Path(__file__).resolve().parents[2] / "evals" / "results"
+_REPO_ROOT: Path = Path(__file__).resolve().parents[2]
+EVALS_RESULTS_DIR: Path = _REPO_ROOT / "evals" / "results"
+BRAND_KIT_PATH: Path = _REPO_ROOT / "data" / "brand" / "brand_kit.yaml"
+ALLOWLIST_PATH: Path = _REPO_ROOT / "data" / "allowlist.yaml"
 PHASE2_BASELINE_FILE = "20261109T174218590862Z.json"
 
 # Run đang chạy giữ trong RAM để stream trực tiếp qua tracer.events; lịch sử nằm ở bảng runs.
@@ -1144,3 +1148,86 @@ def get_evals_latest(
         "regression": regression,
         "available_reports": available_meta,
     }
+
+
+# ---------------------------------------------------------------------------
+# Workspace Config API (read-only): GET /workspace/config
+# ---------------------------------------------------------------------------
+
+_FALLBACK_DEFAULT_BRIEF = (
+    "Skyveil là thương hiệu sơn và vật liệu chống nóng mái nhà tại TP.HCM, Đồng Nai, Tây Ninh. "
+    "Dòng sản phẩm chính: Skyveil R200, D500, P100."
+)
+
+
+def _load_yaml_dict(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        log.warning("Không đọc được file cấu hình YAML %s", path, exc_info=True)
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _build_default_brief(brand_kit: dict[str, Any] | None) -> str:
+    if not brand_kit:
+        return _FALLBACK_DEFAULT_BRIEF
+    parts: list[str] = []
+    if about := str(brand_kit.get("about") or "").strip():
+        parts.append(about)
+    if mission := str(brand_kit.get("mission") or "").strip():
+        parts.append(f"Sứ mệnh: {mission}")
+    service_area = brand_kit.get("service_area")
+    if isinstance(service_area, dict):
+        construction = service_area.get("construction")
+        if isinstance(construction, list) and construction:
+            parts.append(f"Khu vực thi công: {', '.join(str(x) for x in construction)}.")
+    products = brand_kit.get("products")
+    if isinstance(products, list) and products:
+        names = [
+            str(p.get("name", "")).strip()
+            for p in products
+            if isinstance(p, dict) and p.get("name")
+        ]
+        if names:
+            parts.append(f"Sản phẩm và dịch vụ chính: {'; '.join(names)}.")
+    voice = brand_kit.get("brand_voice")
+    if isinstance(voice, dict) and voice.get("tone"):
+        parts.append(f"Giọng văn: {str(voice['tone']).strip()}")
+    return "\n".join(parts) if parts else _FALLBACK_DEFAULT_BRIEF
+
+
+def _group_allowlist(raw: dict[str, Any] | None) -> dict[str, list[str]]:
+    grouped: dict[str, list[str]] = {"A": [], "B": [], "C": []}
+    domains = raw.get("domains") if isinstance(raw, dict) else None
+    if isinstance(domains, dict):
+        for domain, tier in domains.items():
+            tier_key = str(tier).strip().upper()
+            if tier_key in grouped:
+                grouped[tier_key].append(str(domain).strip())
+    for key in grouped:
+        grouped[key].sort()
+    return grouped
+
+
+@app.get("/workspace/config")
+def get_workspace_config() -> dict[str, Any]:
+    """Trả cấu hình chỉ đọc cho ứng dụng doanh nghiệp: Brand Kit, Allowlist và Governance."""
+    brand_kit = _load_yaml_dict(BRAND_KIT_PATH)
+    allowlist_raw = _load_yaml_dict(ALLOWLIST_PATH)
+    return {
+        "brand_kit": brand_kit,
+        "default_brief": _build_default_brief(brand_kit),
+        "default_topics": ["sơn chống nóng mái tôn"],
+        "allowlist": _group_allowlist(allowlist_raw),
+        "governance": {
+            "max_ngram_similarity": 0.05,
+            "memory_ttl_days": DEFAULT_TTL_DAYS,
+            "pii_blocked": True,
+            "approval_locks_unverified_numbers": True,
+            "fact_checker_tools": ["kb_search", "web_search", "fetch_url"],
+        },
+    }
+
