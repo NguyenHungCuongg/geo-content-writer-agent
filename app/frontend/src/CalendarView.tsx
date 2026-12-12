@@ -10,16 +10,17 @@ import type {
   TraceEvent,
 } from './api'
 import { ArticleView } from './ArticleView'
+import { UcBadge } from './components/UcBadge'
 import { FactCheckPanel } from './FactCheckPanel'
 import { AlertIcon, CheckIcon, LockIcon, PlayIcon, ReturnIcon, ShieldIcon } from './Icons'
 
 const STATUS_META: Record<CalendarStatus, { label: string; cls: string }> = {
-  todo: { label: 'Chờ làm (todo)', cls: 'status-pill--todo' },
-  researching: { label: 'Đang nghiên cứu (researching)', cls: 'status-pill--researching' },
-  drafting: { label: 'Đang viết/sửa (drafting)', cls: 'status-pill--drafting' },
-  review: { label: 'Chờ duyệt (review)', cls: 'status-pill--review' },
-  approved: { label: 'Đã duyệt (approved)', cls: 'status-pill--approved' },
-  failed: { label: 'Thất bại (failed)', cls: 'status-pill--failed' },
+  todo: { label: 'Chờ làm', cls: 'status-pill--todo' },
+  researching: { label: 'Đang nghiên cứu', cls: 'status-pill--researching' },
+  drafting: { label: 'Đang soạn / sửa', cls: 'status-pill--drafting' },
+  review: { label: 'Chờ duyệt', cls: 'status-pill--review' },
+  approved: { label: 'Đã duyệt', cls: 'status-pill--approved' },
+  failed: { label: 'Cần xem lại', cls: 'status-pill--failed' },
 }
 
 export type DerivedUC09 = {
@@ -161,6 +162,7 @@ export function CalendarView({
   const { items, articles, reports, pendingApproval } = deriveUC09State(events)
   const [reviewer, setReviewer] = useState('Biên tập viên')
   const [reason, setReason] = useState('')
+  const [saveToMemory, setSaveToMemory] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null)
@@ -195,6 +197,7 @@ export function CalendarView({
         decision,
         reviewer: reviewer.trim(),
         reason: reason.trim() || (decision === 'approve' ? 'Đạt yêu cầu xuất bản' : 'Cần chỉnh sửa'),
+        save_to_memory: saveToMemory,
       })
       setReason('')
     } catch (err) {
@@ -224,7 +227,10 @@ export function CalendarView({
   return (
     <section className="section-block">
       <div className="section-head">
-        <h2>Lịch nội dung 4 tuần, UC-09 ({items.length} bài)</h2>
+        <div className="tag-group">
+          <h2>Lịch biên tập 4 tuần ({items.length} bài)</h2>
+          <UcBadge code="UC-09" k="K4 · K5" />
+        </div>
         {canResume && !pendingApproval && (
           <button
             type="button"
@@ -384,6 +390,15 @@ export function CalendarView({
                 placeholder="Nhập nhận xét hoặc lý do từ chối (từ chối lần 1 quay về Writer sửa bài, từ chối lần 2 bài chuyển sang failed)..."
               />
             </div>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={saveToMemory}
+                onChange={(e) => setSaveToMemory(e.target.checked)}
+              />
+              <span>Lưu phản hồi biên tập thành quy tắc dài hạn trong Bộ nhớ thương hiệu (TTL 90 ngày, tự lọc PII)</span>
+            </label>
 
             <div className="form-actions">
               <button
