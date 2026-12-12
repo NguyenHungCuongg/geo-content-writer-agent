@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { fetchRunTrace } from './api'
 import type { RunTraceResponse, TraceEvent } from './api'
+import { UcBadge } from './components/UcBadge'
 import { AlertIcon, CheckIcon, CloseIcon, RefreshIcon, TraceIcon } from './Icons'
+import { UC_BUSINESS_META } from './lib/navigation'
 
 type EventFilter =
   | 'all'
@@ -188,8 +190,13 @@ export function TraceInspector({
         <div className="trace-inspector__title">
           <TraceIcon />
           <h2>Trình xem Trace &amp; Tra ngược trích dẫn</h2>
-          <code className="num">{runId}</code>
-          {data && <span className="badge">{data.uc.toUpperCase()}</span>}
+          <code className="num">{runId.slice(0, 12)}</code>
+          {data && (
+            <span className="badge">
+              {UC_BUSINESS_META[data.uc]?.label ?? data.uc.toUpperCase()}
+            </span>
+          )}
+          {data && <UcBadge code={data.uc.toUpperCase()} />}
           {data && (
             <span
               className={`status-pill status-pill--${
@@ -295,7 +302,7 @@ export function TraceInspector({
             {data.citation_lineage.length === 0 ? (
               <div className="empty-state">
                 <p className="muted">
-                  Phiên chạy này chưa có trích dẫn nguồn (chỉ các run UC-02, UC-03, UC-04, UC-09 mới sinh trích dẫn).
+                  Phiên xử lý này chưa phát sinh trích dẫn nguồn (chỉ các phiên Nghiên cứu, Soạn bài, Kiểm chứng hoặc Chiến dịch biên tập mới sinh trích dẫn).
                 </p>
               </div>
             ) : (

@@ -1,4 +1,5 @@
 import type { ClaimReport, ClaimVerdict, TraceEvent } from './api'
+import { UcBadge } from './components/UcBadge'
 import { AlertIcon, CheckIcon, HashIcon, LockIcon, ShieldIcon, TraceIcon } from './Icons'
 
 const VERDICT_META: Record<ClaimVerdict['verdict'], { cls: string; label: string }> = {
@@ -21,8 +22,8 @@ type HandoffStep = {
 }
 
 function formatAgentLabel(agent: string): string {
-  if (agent === 'writer') return 'Writer (UC-03)'
-  if (agent === 'fact_checker') return 'Fact-checker (UC-04)'
+  if (agent === 'writer') return 'Biên tập viên AI (Writer)'
+  if (agent === 'fact_checker') return 'Kiểm định viên độc lập (Fact-checker)'
   return agent
 }
 
@@ -59,9 +60,12 @@ export function FactCheckPanel({
   return (
     <section className="section-block uc04-panel">
       <div className="section-head">
-        <SectionHeading>
-          Báo cáo Fact-check (Vòng <span className="num">{report.round}</span>)
-        </SectionHeading>
+        <div className="tag-group">
+          <SectionHeading>
+            Báo cáo kiểm chứng sự thật (Vòng <span className="num">{report.round}</span>)
+          </SectionHeading>
+          <UcBadge code="UC-04" k="K3 · K6 · K7" />
+        </div>
         <div className="tag-group">
           <span
             className="badge badge--info"
