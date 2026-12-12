@@ -633,3 +633,79 @@ export async function fetchLatestEval(
   }
   return (await res.json()) as EvalLatestResponse
 }
+
+// -------------------------------------------------- Workspace Config (GET /workspace/config)
+
+export type WorkspaceBrandKit = {
+  name: string
+  fictional?: boolean
+  founded?: number
+  tagline?: string
+  about?: string
+  mission?: string
+  service_area?: Record<string, unknown>
+  products?: Array<{
+    id?: string
+    name: string
+    type?: string
+    attributes?: Record<string, unknown>
+    price?: string
+  }>
+  personas?: Array<{
+    id?: string
+    name: string
+    profile?: string
+    concerns?: string[]
+  }>
+  brand_voice?: {
+    tone?: string
+    addressing?: Record<string, string>
+    sentence_length?: string
+    rules?: string[]
+    banned_words?: string[]
+  }
+  competitors?: Array<{
+    name: string
+    aliases?: string[]
+    positioning?: string
+  }>
+  approved_claims?: Array<{
+    id?: string
+    claim: string
+    evidence?: string
+  }>
+  forbidden_claims?: Array<{
+    claim: string
+    reason?: string
+  }>
+}
+
+export type WorkspaceConfig = {
+  brand_kit: WorkspaceBrandKit | null
+  default_brief: string
+  default_topics: string[]
+  allowlist: {
+    A: string[]
+    B: string[]
+    C: string[]
+  }
+  governance: {
+    max_ngram_similarity: number
+    memory_ttl_days: number
+    pii_blocked: boolean
+    approval_locks_unverified_numbers: boolean
+    fact_checker_tools: string[]
+  }
+}
+
+export async function fetchWorkspaceConfig(): Promise<WorkspaceConfig> {
+  let res: Response
+  try {
+    res = await fetch('/workspace/config')
+  } catch {
+    throw new Error('Không kết nối được backend. Kiểm tra uvicorn đang chạy ở cổng 8000.')
+  }
+  if (!res.ok) throw new Error(`Không tải được cấu hình không gian làm việc (lỗi ${res.status}).`)
+  return (await res.json()) as WorkspaceConfig
+}
+

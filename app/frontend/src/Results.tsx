@@ -93,7 +93,15 @@ export function ProfileView({ profile }: { profile: BrandProfile }) {
   )
 }
 
-export function PromptTable({ promptSet }: { promptSet: PromptSet }) {
+export function PromptTable({
+  promptSet,
+  onSendToStudio,
+  onSendToResearch,
+}: {
+  promptSet: PromptSet
+  onSendToStudio?: () => void
+  onSendToResearch?: (questions: string[]) => void
+}) {
   const [intent, setIntent] = useState<Intent | 'all'>('all')
   const prompts = promptSet.prompts
   const total = prompts.length
@@ -103,14 +111,34 @@ export function PromptTable({ promptSet }: { promptSet: PromptSet }) {
   return (
     <section className="section-block">
       <div className="section-head">
-        <h2>Tập prompt</h2>
-        <label className="filter-bar">
-          <span className="field-label">Lọc theo intent</span>
-          <select value={intent} onChange={(e) => setIntent(e.target.value as Intent | 'all')}>
-            <option value="all">Tất cả intent</option>
-            {INTENTS.map((i) => <option key={i} value={i}>{i}</option>)}
-          </select>
-        </label>
+        <h2>Bộ câu hỏi khách hàng ({total})</h2>
+        <div className="row-actions">
+          {onSendToResearch && shown.length > 0 && (
+            <button
+              type="button"
+              className="btn btn--quiet btn--compact"
+              onClick={() => onSendToResearch(shown.slice(0, 4).map((p) => p.text))}
+            >
+              <span>Nghiên cứu câu hỏi này →</span>
+            </button>
+          )}
+          {onSendToStudio && (
+            <button
+              type="button"
+              className="btn btn--primary btn--compact"
+              onClick={onSendToStudio}
+            >
+              <span>Soạn bài với bộ câu hỏi này →</span>
+            </button>
+          )}
+          <label className="filter-bar">
+            <span className="field-label">Lọc theo ý định</span>
+            <select value={intent} onChange={(e) => setIntent(e.target.value as Intent | 'all')}>
+              <option value="all">Tất cả</option>
+              {INTENTS.map((i) => <option key={i} value={i}>{i}</option>)}
+            </select>
+          </label>
+        </div>
       </div>
 
       <dl className="stat-strip stat-strip--6 ticks" aria-label="Phân bố tập prompt">

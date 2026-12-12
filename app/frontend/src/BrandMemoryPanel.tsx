@@ -7,6 +7,7 @@ import {
   updateBrandMemory,
 } from './api'
 import type { BrandMemoryItem, MemoryCategory } from './api'
+import { UcBadge } from './components/UcBadge'
 import {
   AlertIcon,
   BookmarkIcon,
@@ -171,7 +172,8 @@ export function BrandMemoryPanel({ refreshKey = 0 }: { refreshKey?: number }) {
       <div className="section-head">
         <div className="trace-inspector__title">
           <BookmarkIcon />
-          <h2>Bộ nhớ thương hiệu dài hạn (UC-09)</h2>
+          <h2>Quy tắc &amp; Bộ nhớ thương hiệu</h2>
+          <UcBadge code="UC-09" k="K4" />
           <span className="badge num">{items.length} mục đang hiệu lực</span>
         </div>
         <div className="row-actions">
@@ -202,15 +204,15 @@ export function BrandMemoryPanel({ refreshKey = 0 }: { refreshKey?: number }) {
         </div>
       </div>
 
-      <div className="alert" role="note">
+      <div className="alert alert--info" role="note">
         <div className="alert__head">
           <ShieldIcon />
-          <h3>Quy định lưu giữ (K4 &amp; D-24)</h3>
+          <h3>Chính sách lưu giữ &amp; bảo mật dữ liệu</h3>
         </div>
         <p className="muted">
-          Mỗi mục bộ nhớ được tự động nạp vào Writer (UC-03) ở các phiên chạy sau với thời hạn lưu giữ mặc định{' '}
-          <strong>90 ngày</strong> (TTL). Hệ thống <strong>cấm lưu dữ liệu cá nhân (PII)</strong> như số điện
-          thoại, email, CCCD/CMND, số thẻ/tài khoản ngân hàng (chặn bằng <code>check_no_pii</code> — HTTP 422).
+          Mỗi quy tắc trong bộ nhớ được tự động áp dụng cho mọi bản thảo mới ở các phiên sau với thời hạn mặc định{' '}
+          <strong>90 ngày</strong> (TTL). Hệ thống <strong>tự động chặn dữ liệu cá nhân (PII)</strong> như số điện
+          thoại, email, CCCD/CMND, số thẻ/tài khoản ngân hàng (<code>check_no_pii</code> — HTTP 422).
           Mục đã xoá sẽ mất hiệu lực ngay ở phiên kế tiếp.
         </p>
       </div>
@@ -310,7 +312,7 @@ export function BrandMemoryPanel({ refreshKey = 0 }: { refreshKey?: number }) {
         <div className="empty-state">
           <p className="empty-state__title">Chưa có mục bộ nhớ thương hiệu nào đang hiệu lực.</p>
           <p className="muted">
-            Bấm <strong>Thêm quy tắc</strong> ở trên hoặc gửi phản hồi biên tập qua Cổng duyệt bài UC-09 để hệ
+            Bấm <strong>Thêm quy tắc</strong> ở trên hoặc gửi phản hồi biên tập qua Hàng chờ duyệt bài để hệ
             thống tự trích xuất quy tắc dài hạn.
           </p>
         </div>

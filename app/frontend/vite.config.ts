@@ -10,6 +10,7 @@ export default defineConfig({
       '/runs': 'http://localhost:8000',
       '/brand-memory': 'http://localhost:8000',
       '/evals': 'http://localhost:8000',
+      '/workspace': 'http://localhost:8000',
     },
   },
 })

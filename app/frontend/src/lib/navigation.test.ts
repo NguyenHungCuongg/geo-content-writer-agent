@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  countPendingApprovals,
+  formatHashRoute,
+  getConfigHealthNotice,
+  parseHashRoute,
+  reconcileRunStatus,
+  resolveDeepLinkAction,
+  resolveStudioView,
+  UC_BUSINESS_META,
+} from './navigation.ts'
+import { deriveProgressStages, describeEventMeta } from './events.ts'
+
+test('parseHashRoute falls back to overview on empty or unknown hash', () => {
+  assert.deepEqual(parseHashRoute(''), { page: 'overview', subTab: null, runId: null })
+  assert.deepEqual(parseHashRoute('#unknown'), { page: 'overview', subTab: null, runId: null })
+})
+
+test('formatHashRoute and parseHashRoute round-trip page, subTab and runId', () => {
+  const runId = 'a'.repeat(32)
+  const hash = formatHashRoute('editorial', { subTab: 'approvals', runId })
+  assert.equal(hash, `#editorial?tab=approvals&run=${runId}`)
+  assert.deepEqual(parseHashRoute(hash), {
+    page: 'editorial',
+    subTab: 'approvals',
+    runId,
+  })
+})
+
+test('parseHashRoute ignores malformed runId in hash', () => {
+  assert.deepEqual(parseHashRoute('#studio?tab=check&run=../../etc'), {
+    page: 'studio',
+    subTab: 'check',
+    runId: null,
+  })
+})
+
+test('UC_BUSINESS_META maps all 5 UCs to business pages', () => {
+  assert.equal(UC_BUSINESS_META.uc01.page, 'brand')
+  assert.equal(UC_BUSINESS_META.uc02.page, 'research')
+  assert.equal(UC_BUSINESS_META.uc03.page, 'studio')
+  assert.equal(UC_BUSINESS_META.uc04.page, 'studio')
+  assert.equal(UC_BUSINESS_META.uc09.page, 'editorial')
+})
+
+test('countPendingApprovals counts only uc09 awaiting_approval runs', () => {
+  assert.equal(
+    countPendingApprovals([
+      { uc: 'uc09', status: 'awaiting_approval' },
+      { uc: 'uc09', status: 'done' },
+      { uc: 'uc03', status: 'awaiting_approval' },
+    ]),
+    1,
+  )
+})
+
+test('deriveProgressStages tracks studio_write outline and article completion', () => {
+  const stages = deriveProgressStages(
+    'studio_write',
+    [
+      { ts: 't0', run_id: 'r1', event: 'input', topic: 'mái tôn', prompts: [{}] },
+      { ts: 't1', run_id: 'r1', event: 'decision', action: 'outline_ready', h2: ['A', 'B'] },
+      { ts: 't2', run_id: 'r1', event: 'output', article: { citations: [{ n: 1 }] } },
+    ],
+    'done',
+  )
+  assert.ok(stages.length >= 3)
+  assert.ok(stages.every((s) => s.status === 'done'))
+})
+
+test('deriveProgressStages marks approval stage warning when editorial awaits approval', () => {
+  const stages = deriveProgressStages(
+    'editorial',
+    [
+      { ts: 't0', run_id: 'r1', event: 'decision', action: 'calendar_planned', total_items: 8, weeks: [1, 2, 3, 4] },
+      { ts: 't1', run_id: 'r1', event: 'node', name: 'research', status: 'done', item_id: 'art-01' },
+      { ts: 't2', run_id: 'r1', event: 'node', name: 'write', status: 'done', item_id: 'art-01' },
+      { ts: 't3', run_id: 'r1', event: 'node', name: 'fact_check', status: 'done', item_id: 'art-01' },
+      { ts: 't4', run_id: 'r1', event: 'decision', action: 'await_approval', item_id: 'art-01', title: 'Bài 1', blocking: 1 },
+    ],
+    'awaiting_approval',
+  )
+  const approvalStage = stages.find((s) => s.id === 'approve')
+  assert.equal(approvalStage?.status, 'warning')
+})
+
+test('describeEventMeta formats await_approval clearly', () => {
+  const meta = describeEventMeta({
+    ts: 't0',
+    run_id: 'r1',
+    event: 'decision',
+    action: 'await_approval',
+    item_id: 'art-01',
+    title: 'Sơn chống nóng',
+    blocking: 2,
+  })
+  assert.equal(meta.tone, 'warning')
+  assert.match(meta.text, /art-01/)
+})
+
+test('resolveStudioView targets studio_check trace and rail during 1-click fact-check after UC-03', () => {
+  const writeId = '1'.repeat(32)
+  const checkId = '2'.repeat(32)
+
+  // User is in write mode, clicked 1-click Fact-check -> canvasTab is factcheck
+  const duringCheck = resolveStudioView({
+    mode: 'write',
+    canvasTab: 'factcheck',
+    traceTarget: 'studio_check',
+    writeRunId: writeId,
+    checkRunId: checkId,
+    hasArticle: true,
+    hasReport: false,
+  })
+  assert.equal(duringCheck.railWorkflow, 'studio_check')
+  assert.equal(duringCheck.activeTraceRunId, checkId)
+
+  // User opens Trace while inspecting fact-check -> must show checkId, NOT writeId
+  const onTrace = resolveStudioView({
+    mode: 'write',
+    canvasTab: 'trace',
+    traceTarget: 'studio_check',
+    writeRunId: writeId,
+    checkRunId: checkId,
+    hasArticle: true,
+    hasReport: true,
+  })
+  assert.equal(onTrace.activeTraceRunId, checkId)
+  assert.equal(onTrace.closeTraceTab, 'factcheck')
+
+  // Closing Trace in standalone check mode returns to factcheck, not empty article
+  const standaloneCheck = resolveStudioView({
+    mode: 'check',
+    canvasTab: 'trace',
+    traceTarget: 'studio_check',
+    writeRunId: null,
+    checkRunId: checkId,
+    hasArticle: false,
+    hasReport: true,
+  })
+  assert.equal(standaloneCheck.closeTraceTab, 'factcheck')
+})
+
+test('resolveDeepLinkAction replays runId on hashchange when workflow is not yet attached', () => {
+  const runId = 'b'.repeat(32)
+  assert.deepEqual(
+    resolveDeepLinkAction(`#editorial?tab=approvals&run=${runId}`, {
+      brand: null,
+      research: null,
+      studio_write: null,
+      studio_check: null,
+      editorial: null,
+    }),
+    { workflow: 'editorial', runId },
+  )
+  assert.equal(
+    resolveDeepLinkAction(`#editorial?tab=approvals&run=${runId}`, {
+      brand: null,
+      research: null,
+      studio_write: null,
+      studio_check: null,
+      editorial: runId,
+    }),
+    null,
+  )
+  assert.deepEqual(
+    resolveDeepLinkAction(`#studio?tab=check&run=${runId}`, {
+      brand: null,
+      research: null,
+      studio_write: null,
+      studio_check: null,
+      editorial: null,
+    }),
+    { workflow: 'studio_check', runId },
+  )
+})
+
+test('reconcileRunStatus optimistically updates awaiting_approval so badge count never races', () => {
+  const runId = 'c'.repeat(32)
+  const initial = [{ run_id: runId, uc: 'uc09', status: 'running', created_at: '2026-12-12T00:00:00Z' }]
+  const updated = reconcileRunStatus(initial, runId, 'uc09', 'awaiting_approval')
+  assert.equal(countPendingApprovals(updated), 1)
+
+  const inserted = reconcileRunStatus([], runId, 'uc09', 'awaiting_approval')
+  assert.equal(countPendingApprovals(inserted), 1)
+  assert.equal(inserted[0].run_id, runId)
+})
+
+test('getConfigHealthNotice surfaces configError and empty allowlist explicitly', () => {
+  assert.deepEqual(
+    getConfigHealthNotice('Backend offline', { A: [], B: [], C: [] }),
+    { kind: 'error', message: 'Backend offline' },
+  )
+  assert.equal(
+    getConfigHealthNotice(null, { A: [], B: [], C: [] })?.kind,
+    'empty_allowlist',
+  )
+  assert.equal(
+    getConfigHealthNotice(null, { A: ['moc.gov.vn'], B: [], C: [] }),
+    null,
+  )
+})

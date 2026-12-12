@@ -739,3 +739,27 @@ def test_compare_eval_reports_falls_back_on_incompatible_external_shape(monkeypa
     assert reg["by_uc"]["uc01"]["pass_rate"]["delta"] == pytest.approx(0.2)
 
 
+def test_workspace_config_returns_brand_kit_and_allowlist():
+    resp = client.get("/workspace/config")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["brand_kit"]["name"] == "Skyveil"
+    assert len(body["brand_kit"]["products"]) >= 1
+    assert "moc.gov.vn" in body["allowlist"]["A"]
+    assert "vnexpress.net" in body["allowlist"]["B"]
+    assert body["default_brief"]
+    assert body["governance"]["memory_ttl_days"] == 90
+    assert body["governance"]["fact_checker_tools"] == ["kb_search", "web_search", "fetch_url"]
+
+
+def test_workspace_config_handles_missing_yaml_gracefully(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "BRAND_KIT_PATH", tmp_path / "missing_brand.yaml")
+    monkeypatch.setattr(main, "ALLOWLIST_PATH", tmp_path / "missing_allowlist.yaml")
+    resp = client.get("/workspace/config")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["brand_kit"] is None
+    assert body["allowlist"] == {"A": [], "B": [], "C": []}
+
+
+
