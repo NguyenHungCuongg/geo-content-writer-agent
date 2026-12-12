@@ -26,7 +26,6 @@ import httpx
 import trafilatura
 import yaml
 from dotenv import load_dotenv
-from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel
 
@@ -404,12 +403,10 @@ class PgKB:
         load_dotenv()
         api_key = require_env(os.environ, "GEMINI_API_KEY")
         model = require_env(os.environ, "GEMINI_EMBED_MODEL")
-        client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(timeout=30_000),
-        )
-        from agent.llm import is_long_quota_exhausted, retry_delay
+        from agent.llm import is_long_quota_exhausted, make_genai_client, retry_delay
         from agent.tools import RETRYABLE_CODES
+
+        client = make_genai_client(api_key, timeout_ms=30_000)
 
         max_retries = 5
         vectors: list[list[float]] = []

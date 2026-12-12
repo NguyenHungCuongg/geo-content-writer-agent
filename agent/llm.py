@@ -124,6 +124,32 @@ def require_env(env: Mapping[str, str], name: str) -> str:
     return value
 
 
+def make_genai_client(
+    api_key: str,
+    *,
+    timeout_ms: int = TIMEOUT_MS,
+    env: Mapping[str, str] | None = None,
+) -> genai.Client:
+    """Tạo `genai.Client` ưu tiên IPv4 để tránh treo ~168s khi mạng chặn IPv6 trên Windows.
+
+    Đặt `GEMINI_FORCE_IPV4=0` nếu chạy trong mạng thuần IPv6.
+    """
+    source = env if env is not None else os.environ
+    force_ipv4 = source.get("GEMINI_FORCE_IPV4", "1").strip().lower() not in {"0", "false", "no"}
+    http_client = (
+        httpx.Client(
+            transport=httpx.HTTPTransport(local_address="0.0.0.0"),
+            timeout=timeout_ms / 1000.0,
+        )
+        if force_ipv4
+        else None
+    )
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=timeout_ms, httpx_client=http_client),
+    )
+
+
 class GeminiLLM:
     def __init__(
         self,
@@ -139,9 +165,10 @@ class GeminiLLM:
             load_dotenv()
             env = os.environ
         self.model = require_env(env, "GEMINI_MODEL")
-        self.client = client or genai.Client(
-            api_key=require_env(env, "GEMINI_API_KEY"),
-            http_options=types.HttpOptions(timeout=TIMEOUT_MS),
+        self.client = client or make_genai_client(
+            require_env(env, "GEMINI_API_KEY"),
+            timeout_ms=TIMEOUT_MS,
+            env=env,
         )
         self.max_retries = (
             max_retries

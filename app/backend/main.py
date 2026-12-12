@@ -22,6 +22,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +30,7 @@ from typing import Annotated, Any
 from uuid import uuid4
 
 import yaml
+from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
 from fastapi import Path as UrlPath
 from fastapi.responses import JSONResponse
@@ -75,6 +77,7 @@ POLL_S = 0.2
 TERMINAL = {"output", "error"}
 # run_id là uuid4().hex. Chặn mọi dạng khác vì run_id được ghép vào đường dẫn file trace.
 RUN_ID_PATTERN = r"^[0-9a-f]{32}$"
+_RUN_ID_RE = re.compile(RUN_ID_PATTERN)
 
 # Cho phép test monkeypatch `main.TRACES_DIR`; mặc định theo `agent.trace.TRACES_DIR`.
 TRACES_DIR: Path = _DEFAULT_TRACES_DIR
@@ -298,7 +301,7 @@ def list_runs() -> list[dict[str, Any]]:
     if tdir.is_dir():
         for path in tdir.glob("*.jsonl"):
             rid = path.stem
-            if len(rid) != 32:
+            if not _RUN_ID_RE.fullmatch(rid):
                 continue
             evs = _read_trace_file(path)
             if not evs:
@@ -316,6 +319,8 @@ def list_runs() -> list[dict[str, Any]]:
 
     # 4. Cập nhật từ các run đang nằm trong RAM (RUNS)
     for rid, tracer in list(RUNS.items()):
+        if not _RUN_ID_RE.fullmatch(rid):
+            continue
         evs = list(tracer.events)
         if not evs:
             continue
@@ -330,7 +335,12 @@ def list_runs() -> list[dict[str, Any]]:
         else:
             by_id[rid]["status"] = inferred_status
 
-    items = list(by_id.values())
+    # Chỉ trả các run hợp lệ còn dữ liệu trace (RAM hoặc đĩa) để mở lại không bị 404/422.
+    items = [
+        rec
+        for rid, rec in by_id.items()
+        if _RUN_ID_RE.fullmatch(rid) and (rid in RUNS or (tdir / f"{rid}.jsonl").is_file())
+    ]
     items.sort(key=lambda r: r.get("created_at", ""), reverse=True)
     return items
 
@@ -342,6 +352,7 @@ def list_runs() -> list[dict[str, Any]]:
 
 def get_llm() -> LLM | None:
     """None: mỗi UC tự tạo GeminiLLM từ .env. Test thay bằng FakeLLM qua dependency_overrides."""
+    load_dotenv(override=True)
     return None
 
 

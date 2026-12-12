@@ -9,11 +9,9 @@ from collections.abc import Callable
 from typing import Any
 
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, Field
 
-from agent.llm import require_env
+from agent.llm import make_genai_client, require_env
 from agent.schemas import MAX_SIMILARITY
 from agent.tools import Tool
 
@@ -75,9 +73,9 @@ def cached(
 
 def gemini_embed(texts: list[str]) -> list[list[float]]:
     load_dotenv()
-    client = genai.Client(
-        api_key=require_env(os.environ, "GEMINI_API_KEY"),
-        http_options=types.HttpOptions(timeout=EMBED_TIMEOUT_MS),
+    client = make_genai_client(
+        require_env(os.environ, "GEMINI_API_KEY"),
+        timeout_ms=EMBED_TIMEOUT_MS,
     )
     response = client.models.embed_content(
         model=require_env(os.environ, "GEMINI_EMBED_MODEL"), contents=texts

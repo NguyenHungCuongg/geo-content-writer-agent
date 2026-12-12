@@ -14,6 +14,20 @@ from app.backend import main
 client = TestClient(main.app)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_app_state(monkeypatch):
+    """Không để test API chạm Postgres thật trong .env hoặc rò rỉ state RAM giữa các test."""
+    monkeypatch.setenv("DATABASE_URL", "")
+    monkeypatch.setattr(main, "load_dotenv", lambda *a, **kw: False)
+    main.RUNS.clear()
+    main.ACTIVE_TASKS.clear()
+    main._UNREACHABLE_DB_URLS.clear()
+    yield
+    main.RUNS.clear()
+    main.ACTIVE_TASKS.clear()
+    main._UNREACHABLE_DB_URLS.clear()
+
+
 @pytest.fixture
 def use_llm():
     def use(llm):
@@ -760,6 +774,43 @@ def test_workspace_config_handles_missing_yaml_gracefully(monkeypatch, tmp_path)
     body = resp.json()
     assert body["brand_kit"] is None
     assert body["allowlist"] == {"A": [], "B": [], "C": []}
+
+
+def test_list_runs_skips_non_hex_and_orphaned_records(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "TRACES_DIR", tmp_path)
+    valid_id = "a" * 32
+    orphan_id = "b" * 32
+    non_hex_32 = "eval-uc04-labeled-live-38-a9fd6f"  # đúng 32 ký tự nhưng không phải hex
+
+    # File trace hợp lệ
+    (tmp_path / f"{valid_id}.jsonl").write_text(
+        json.dumps({"ts": "2026-12-12T00:00:00Z", "event": "output", "prompt_set": {}}) + "\n",
+        encoding="utf-8",
+    )
+    # File trace không phải hex
+    (tmp_path / f"{non_hex_32}.jsonl").write_text(
+        json.dumps({"ts": "2026-12-12T00:00:01Z", "event": "input", "brief": "x"}) + "\n",
+        encoding="utf-8",
+    )
+    # Bản ghi mồ côi trong runs_index.jsonl (không có file trace tương ứng)
+    (tmp_path / "runs_index.jsonl").write_text(
+        json.dumps(
+            {
+                "run_id": orphan_id,
+                "uc": "uc09",
+                "status": "awaiting_approval",
+                "created_at": "2026-12-12T00:00:02Z",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    resp = client.get("/runs")
+    assert resp.status_code == 200
+    ids = [item["run_id"] for item in resp.json()]
+    assert ids == [valid_id]
+
 
 
 
