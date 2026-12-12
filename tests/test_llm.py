@@ -170,6 +170,14 @@ def test_real_client_has_timeout(monkeypatch):
     monkeypatch.setattr(llm_module.genai, "Client", lambda **kw: created.update(kw))
     GeminiLLM(env=ENV)
     assert created["http_options"].timeout > 0
+    assert created["http_options"].httpx_client is not None
+
+
+def test_real_client_allows_disabling_force_ipv4(monkeypatch):
+    created = {}
+    monkeypatch.setattr(llm_module.genai, "Client", lambda **kw: created.update(kw))
+    GeminiLLM(env={**ENV, "GEMINI_FORCE_IPV4": "0"})
+    assert created["http_options"].httpx_client is None
 
 
 def test_does_not_retry_bad_request():
