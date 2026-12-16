@@ -88,6 +88,43 @@ def test_unexpected_exception_ends_stream_with_error(use_llm):
     assert "RuntimeError: boom" in got[-1]["message"]
 
 
+def test_uc02_and_uc09_preserve_quota_exhausted_error_reason(use_llm):
+    from agent.llm import QuotaExhaustedError
+
+    class QuotaLLM:
+        model = "fake-quota"
+
+        def generate(self, *args, **kwargs):
+            raise QuotaExhaustedError("Gemini hết quota ngày")
+
+    use_llm(QuotaLLM())
+
+    r02 = client.post(
+        "/runs/uc02",
+        json={"topic": "chống nóng mái tôn", "questions": ["Giảm bao nhiêu độ?"]},
+    )
+    assert r02.status_code == 200
+    rid02 = r02.json()["run_id"]
+    ev02 = events(rid02)
+    assert ev02[-1]["event"] == "error"
+    assert ev02[-1]["reason"] == "quota_exhausted"
+    trace02 = client.get(f"/runs/{rid02}/trace").json()["events"]
+    assert trace02[-1]["event"] == "error"
+    assert trace02[-1]["reason"] == "quota_exhausted"
+    assert len([e for e in trace02 if e["event"] == "error"]) == 1
+
+    r09 = client.post("/runs/uc09", json={"brief": BRIEF, "topics": [TOPIC]})
+    assert r09.status_code == 200
+    rid09 = r09.json()["run_id"]
+    ev09 = events(rid09)
+    assert ev09[-1]["event"] == "error"
+    assert ev09[-1]["reason"] == "quota_exhausted"
+    trace09 = client.get(f"/runs/{rid09}/trace").json()["events"]
+    assert trace09[-1]["event"] == "error"
+    assert trace09[-1]["reason"] == "quota_exhausted"
+    assert not any(e.get("reason") == "internal_error" for e in trace09)
+
+
 def test_agent_stop_has_single_error_event(use_llm):
     # sai luật mãi -> repair_failed
     use_llm(FakeLLM(NO_TOOL, reply(PROFILE), NO_TOOL, reply({"prompts": []})))

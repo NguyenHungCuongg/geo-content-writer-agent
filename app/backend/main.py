@@ -50,7 +50,8 @@ from agent.graph import (
     validate_approval_state,
 )
 from agent.kb import KB, MemoryKB
-from agent.llm import LLM
+from agent.llm import LLM, ConfigError, LLMError
+from agent.loop import AgentStopped
 from agent.memory import (
     DEFAULT_TTL_DAYS,
     BrandMemoryItem,
@@ -378,6 +379,19 @@ def get_uc03_kb() -> KB | None:
         return None
 
 
+def _log_run_exception(tracer: Tracer, label: str, exc: Exception) -> None:
+    """Ghi event `error` cuối nếu trace chưa có; giữ nguyên `reason` của lỗi đã biết."""
+    if tracer.events and tracer.events[-1]["event"] == "error":
+        return
+    if isinstance(exc, (LLMError, AgentStopped)):
+        tracer.log("error", reason=exc.reason, message=str(exc))
+    elif isinstance(exc, ConfigError) or type(exc).__name__ == "InputError":
+        tracer.log("error", reason=type(exc).__name__, message=str(exc))
+    else:
+        tracer.log("error", reason="internal_error", message=f"{type(exc).__name__}: {exc}")
+        log.exception("%s lỗi", label)
+
+
 def _run_background_uc(
     uc: str,
     tracer: Tracer,
@@ -388,9 +402,7 @@ def _run_background_uc(
     try:
         fn(tracer)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run %s (%s) lỗi", tracer.run_id, uc)
+        _log_run_exception(tracer, f"run {tracer.run_id} ({uc})", e)
     finally:
         ACTIVE_TASKS.discard(tracer.run_id)
         final_status = _infer_status_from_events(list(tracer.events), is_active=False)
@@ -441,9 +453,7 @@ def execute_run(req: RunRequest, llm: LLM | None, tracer: Tracer) -> None:
     try:
         run_uc01(req.brief, req.topics, llm=llm, tracer=tracer)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run %s lỗi", tracer.run_id)
+        _log_run_exception(tracer, f"run {tracer.run_id}", e)
 
 
 class UC02RunRequest(BaseModel):
@@ -484,9 +494,7 @@ def execute_run_uc02(req: UC02RunRequest, llm: LLM | None, tracer: Tracer) -> No
             kb = MemoryKB()
         run_uc02(req.topic, req.questions, kb=kb, llm=llm, tracer=tracer)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run uc02 %s lỗi", tracer.run_id)
+        _log_run_exception(tracer, f"run uc02 {tracer.run_id}", e)
 
 
 class UC03RunRequest(BaseModel):
@@ -515,9 +523,7 @@ def execute_run_uc03(req: UC03RunRequest, llm: LLM | None, kb: KB | None, tracer
     try:
         run_uc03(req.topic, req.prompts, kb=kb, llm=llm, tracer=tracer)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run uc03 %s lỗi", tracer.run_id)
+        _log_run_exception(tracer, f"run uc03 {tracer.run_id}", e)
 
 
 class UC04RunRequest(BaseModel):
@@ -544,9 +550,7 @@ def execute_run_uc04(req: UC04RunRequest, llm: LLM | None, kb: KB | None, tracer
     try:
         run_uc04(req.article, kb=kb, llm=llm, tracer=tracer)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run uc04 %s lỗi", tracer.run_id)
+        _log_run_exception(tracer, f"run uc04 {tracer.run_id}", e)
 
 
 class UC09RunRequest(BaseModel):
@@ -617,9 +621,7 @@ def execute_run_uc09(req: UC09RunRequest, llm: LLM | None, kb: KB | None, tracer
             auto_approve=req.auto_approve,
         )
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run uc09 %s lỗi", tracer.run_id)
+        _log_run_exception(tracer, f"run uc09 {tracer.run_id}", e)
     finally:
         if mem_conn is not None:
             mem_conn.close()
@@ -687,9 +689,7 @@ def execute_approve_uc09(
         graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb, memory_store=mem_store)
         approve_graph(graph, run_id, decision)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("approve uc09 %s lỗi", run_id)
+        _log_run_exception(tracer, f"approve uc09 {run_id}", e)
     finally:
         if mem_conn is not None:
             mem_conn.close()
@@ -740,9 +740,7 @@ def execute_resume_uc09(
         graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb, memory_store=mem_store)
         resume_graph(graph, run_id)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("resume uc09 %s lỗi", run_id)
+        _log_run_exception(tracer, f"resume uc09 {run_id}", e)
     finally:
         if mem_conn is not None:
             mem_conn.close()

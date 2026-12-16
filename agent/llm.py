@@ -326,11 +326,20 @@ class GeminiLLM:
             self.sleep(wait_s)
 
 
+def _error_details_list(error: errors.APIError) -> list[dict[str, Any]]:
+    """Trích danh sách `details` từ `APIError.details` (cả dạng bọc `error` lẫn trực tiếp)."""
+    body = error.details if isinstance(error.details, dict) else {}
+    err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+    raw_details = err_obj.get("details") if isinstance(err_obj, dict) else None
+    if not isinstance(raw_details, list):
+        return []
+    return [d for d in raw_details if isinstance(d, dict)]
+
+
 def retry_delay(error: errors.APIError) -> float:
     """Số giây Gemini đề nghị chờ (RetryInfo.retryDelay, ví dụ "37s"); không có thì 0."""
-    body = error.details if isinstance(error.details, dict) else {}
-    for detail in body.get("error", {}).get("details", []):
-        if detail.get("@type", "").endswith("RetryInfo"):
+    for detail in _error_details_list(error):
+        if str(detail.get("@type", "")).endswith("RetryInfo"):
             raw = str(detail.get("retryDelay", "0s")).strip().rstrip("s")
             try:
                 return float(raw)
@@ -352,15 +361,20 @@ def is_long_quota_exhausted(error: errors.APIError, delay: float) -> bool:
     if delay > MAX_RETRY_DELAY_S:
         return True
 
-    body = error.details if isinstance(error.details, dict) else {}
-    for detail in body.get("error", {}).get("details", []):
+    for detail in _error_details_list(error):
         if str(detail.get("@type", "")).endswith("QuotaFailure"):
-            for violation in detail.get("violations", []):
+            violations = detail.get("violations")
+            if not isinstance(violations, list):
+                continue
+            for violation in violations:
                 if not isinstance(violation, dict):
                     continue
                 quota_id = str(violation.get("quotaId", "")).lower()
                 quota_val = str(violation.get("quotaValue", "")).strip()
-                if "perday" in quota_id or "daily" in quota_id or quota_val == "0":
+                if (
+                    any(m in quota_id for m in ("perday", "per_day", "per-day", "daily"))
+                    or quota_val == "0"
+                ):
                     return True
 
     msg = (error.message or "").lower()

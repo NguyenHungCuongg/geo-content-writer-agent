@@ -195,6 +195,31 @@ def test_fails_fast_on_zero_quota_limit_violation():
     assert sleeps == []
 
 
+def test_handles_unwrapped_and_nullable_api_error_details():
+    unwrapped = errors.APIError(
+        429,
+        {
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    "violations": [{"quotaId": "requests_per_day", "quotaValue": "50"}],
+                }
+            ]
+        },
+    )
+    nullable = errors.APIError(429, {"error": None, "details": None})
+    sleeps: list[float] = []
+    with pytest.raises(QuotaExhaustedError):
+        make_llm(FakeClient(unwrapped), sleeps).generate([Message.user("chào")])
+    assert sleeps == []
+
+    # Nullable payload must not crash with AttributeError; retries cleanly then succeeds
+    res = make_llm(
+        FakeClient(nullable, gemini_response(types.Part(text="ok"))), sleeps
+    ).generate([Message.user("chào")])
+    assert res.text == "ok"
+
+
 def test_exhausted_429_retries_raise_quota_exhausted_error():
     client = FakeClient(*[api_error(429)] * 4)
     sleeps = []
