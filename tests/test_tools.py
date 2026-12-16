@@ -7,6 +7,7 @@ import yaml
 from pydantic import BaseModel
 from test_llm import api_error
 
+from agent.llm import QuotaExhaustedError
 from agent.tools import Tool, ToolResult
 from agent.tools.brand_kit import load_brand_kit
 from agent.tools.dedupe import MAX_PROMPTS, cached, create_dedupe_tool
@@ -99,6 +100,21 @@ def test_tool_does_not_retry_permanent_error(error):
     assert attempts == [1]  # thử lại vẫn sai nên không thử
 
 
+def test_tool_does_not_swallow_or_retry_quota_exhausted():
+    tool, attempts = counting_tool([QuotaExhaustedError("hết quota ngày")])
+    with pytest.raises(QuotaExhaustedError, match="hết quota ngày"):
+        tool.run({"value": 10})
+    assert attempts == [1]
+
+
+def test_tool_does_not_retry_daily_quota_429_api_error():
+    retry_info = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "80000s"}
+    tool, attempts = counting_tool([api_error(429, [retry_info])])
+    result = tool.run({"value": 10})
+    assert result.ok is False
+    assert attempts == [1]
+
+
 def test_load_brand_kit_rejects_outside_path():
     result = load_brand_kit.run({"path": "../.env"})
     assert result.ok is False
@@ -187,3 +203,31 @@ def test_cached_embedder_only_embeds_new_texts_and_survives_clear():
     # Đầy cache: xoá rồi embed lại cả lô, không mất câu cũ của lô hiện tại.
     assert embedder(["a", "dddd"]) == [[1.0], [4.0]]
     assert calls[-1] == ["a", "dddd"]
+
+
+def test_gemini_embed_emits_retry_and_raises_quota_exhausted_on_429(monkeypatch):
+    from agent.llm import observe_retries
+    from agent.tools.dedupe import gemini_embed
+
+    err = api_error(429)
+
+    class FakeEmbedModels:
+        def embed_content(self, **kwargs):
+            raise err
+
+    class FakeClient:
+        models = FakeEmbedModels()
+
+    sleeps: list[float] = []
+    seen: list[dict] = []
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.setenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
+    monkeypatch.setattr("agent.tools.dedupe.make_genai_client", lambda *a, **kw: FakeClient())
+    monkeypatch.setattr("time.sleep", sleeps.append)
+
+    with observe_retries(seen.append), pytest.raises(QuotaExhaustedError) as exc:
+        gemini_embed(["sơn chống nóng mái tôn"])
+    assert exc.value.reason == "quota_exhausted"
+    assert sum(sleeps) <= 8.0
+    assert len(seen) == len(sleeps) and len(seen) >= 1
+    assert all(e["source"] == "embedding" for e in seen)

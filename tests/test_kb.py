@@ -2,6 +2,9 @@
 
 import unicodedata
 
+import pytest
+from google.genai import errors
+
 from agent.kb import (
     BRAND_KIT_PATH,
     Chunk,
@@ -15,6 +18,7 @@ from agent.kb import (
     ingest_miniweb,
     quote_in,
 )
+from agent.llm import QuotaExhaustedError, observe_retries
 from agent.tools.web import Page
 from agent.trace import Tracer
 
@@ -447,5 +451,74 @@ def test_pgkb_batches_embeddings_over_100_chunks(db):
 
     assert len(vectors) == 235
     assert batch_sizes == [100, 100, 35]
+
+
+def test_pgkb_default_embed_fails_fast_on_quota_exhausted(monkeypatch):
+    err = errors.APIError(
+        429,
+        {
+            "error": {
+                "code": 429,
+                "message": "Generate content requests per day limit exceeded.",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [],
+            }
+        },
+    )
+    calls = []
+
+    class FakeEmbedModels:
+        def embed_content(self, **kwargs):
+            calls.append(kwargs)
+            raise err
+
+    class FakeClient:
+        models = FakeEmbedModels()
+
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.setenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
+    monkeypatch.setattr("agent.llm.make_genai_client", lambda *a, **kw: FakeClient())
+    monkeypatch.setattr(
+        "agent.kb.time.sleep",
+        lambda _: (_ for _ in ()).throw(AssertionError("should not sleep")),
+    )
+
+    with pytest.raises(QuotaExhaustedError):
+        PgKB(conn=None)._default_gemini_embed(["sơn chống nóng"])
+    assert len(calls) == 1
+
+
+def test_pgkb_default_embed_emits_retry_and_raises_quota_exhausted_within_tool_timeout(monkeypatch):
+    err = errors.APIError(
+        429,
+        {
+            "error": {
+                "code": 429,
+                "message": "rate limit",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [],
+            }
+        },
+    )
+
+    class FakeEmbedModels:
+        def embed_content(self, **kwargs):
+            raise err
+
+    class FakeClient:
+        models = FakeEmbedModels()
+
+    sleeps: list[float] = []
+    seen: list[dict] = []
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.setenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
+    monkeypatch.setattr("agent.llm.make_genai_client", lambda *a, **kw: FakeClient())
+    monkeypatch.setattr("agent.kb.time.sleep", sleeps.append)
+
+    with observe_retries(seen.append), pytest.raises(QuotaExhaustedError):
+        PgKB(conn=None)._default_gemini_embed(["sơn chống nóng"])
+    assert sum(sleeps) <= 8.0
+    assert len(seen) == len(sleeps) and len(seen) >= 1
+    assert all(e["source"] == "embedding" for e in seen)
 
 

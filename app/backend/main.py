@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import time
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,7 +50,8 @@ from agent.graph import (
     validate_approval_state,
 )
 from agent.kb import KB, MemoryKB
-from agent.llm import LLM
+from agent.llm import LLM, ConfigError, LLMError
+from agent.loop import AgentStopped
 from agent.memory import (
     DEFAULT_TTL_DAYS,
     BrandMemoryItem,
@@ -74,6 +76,8 @@ from agent.uc09 import (
 
 MAX_BRIEF_CHARS = 20_000
 POLL_S = 0.2
+SSE_STALL_WARN_S = float(os.getenv("SSE_STALL_WARN_S", "45"))
+SSE_STALL_REPEAT_S = float(os.getenv("SSE_STALL_REPEAT_S", "30"))
 TERMINAL = {"output", "error"}
 # run_id là uuid4().hex. Chặn mọi dạng khác vì run_id được ghép vào đường dẫn file trace.
 RUN_ID_PATTERN = r"^[0-9a-f]{32}$"
@@ -375,6 +379,19 @@ def get_uc03_kb() -> KB | None:
         return None
 
 
+def _log_run_exception(tracer: Tracer, label: str, exc: Exception) -> None:
+    """Ghi event `error` cuối nếu trace chưa có; giữ nguyên `reason` của lỗi đã biết."""
+    if tracer.events and tracer.events[-1]["event"] == "error":
+        return
+    if isinstance(exc, (LLMError, AgentStopped)):
+        tracer.log("error", reason=exc.reason, message=str(exc))
+    elif isinstance(exc, ConfigError) or type(exc).__name__ == "InputError":
+        tracer.log("error", reason=type(exc).__name__, message=str(exc))
+    else:
+        tracer.log("error", reason="internal_error", message=f"{type(exc).__name__}: {exc}")
+        log.exception("%s lỗi", label)
+
+
 def _run_background_uc(
     uc: str,
     tracer: Tracer,
@@ -385,9 +402,7 @@ def _run_background_uc(
     try:
         fn(tracer)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run %s (%s) lỗi", tracer.run_id, uc)
+        _log_run_exception(tracer, f"run {tracer.run_id} ({uc})", e)
     finally:
         ACTIVE_TASKS.discard(tracer.run_id)
         final_status = _infer_status_from_events(list(tracer.events), is_active=False)
@@ -438,9 +453,7 @@ def execute_run(req: RunRequest, llm: LLM | None, tracer: Tracer) -> None:
     try:
         run_uc01(req.brief, req.topics, llm=llm, tracer=tracer)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run %s lỗi", tracer.run_id)
+        _log_run_exception(tracer, f"run {tracer.run_id}", e)
 
 
 class UC02RunRequest(BaseModel):
@@ -481,9 +494,7 @@ def execute_run_uc02(req: UC02RunRequest, llm: LLM | None, tracer: Tracer) -> No
             kb = MemoryKB()
         run_uc02(req.topic, req.questions, kb=kb, llm=llm, tracer=tracer)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run uc02 %s lỗi", tracer.run_id)
+        _log_run_exception(tracer, f"run uc02 {tracer.run_id}", e)
 
 
 class UC03RunRequest(BaseModel):
@@ -512,9 +523,7 @@ def execute_run_uc03(req: UC03RunRequest, llm: LLM | None, kb: KB | None, tracer
     try:
         run_uc03(req.topic, req.prompts, kb=kb, llm=llm, tracer=tracer)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run uc03 %s lỗi", tracer.run_id)
+        _log_run_exception(tracer, f"run uc03 {tracer.run_id}", e)
 
 
 class UC04RunRequest(BaseModel):
@@ -541,9 +550,7 @@ def execute_run_uc04(req: UC04RunRequest, llm: LLM | None, kb: KB | None, tracer
     try:
         run_uc04(req.article, kb=kb, llm=llm, tracer=tracer)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run uc04 %s lỗi", tracer.run_id)
+        _log_run_exception(tracer, f"run uc04 {tracer.run_id}", e)
 
 
 class UC09RunRequest(BaseModel):
@@ -614,9 +621,7 @@ def execute_run_uc09(req: UC09RunRequest, llm: LLM | None, kb: KB | None, tracer
             auto_approve=req.auto_approve,
         )
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("run uc09 %s lỗi", tracer.run_id)
+        _log_run_exception(tracer, f"run uc09 {tracer.run_id}", e)
     finally:
         if mem_conn is not None:
             mem_conn.close()
@@ -684,9 +689,7 @@ def execute_approve_uc09(
         graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb, memory_store=mem_store)
         approve_graph(graph, run_id, decision)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("approve uc09 %s lỗi", run_id)
+        _log_run_exception(tracer, f"approve uc09 {run_id}", e)
     finally:
         if mem_conn is not None:
             mem_conn.close()
@@ -737,9 +740,7 @@ def execute_resume_uc09(
         graph = build_graph(saver, tracer=tracer, llm=llm, kb=kb, memory_store=mem_store)
         resume_graph(graph, run_id)
     except Exception as e:
-        if not tracer.events or tracer.events[-1]["event"] != "error":
-            tracer.log("error", reason="internal_error", message=f"{type(e).__name__}: {e}")
-            log.exception("resume uc09 %s lỗi", run_id)
+        _log_run_exception(tracer, f"resume uc09 {run_id}", e)
     finally:
         if mem_conn is not None:
             mem_conn.close()
@@ -763,21 +764,54 @@ def _is_terminal(event: dict[str, Any], events: list[dict[str, Any]]) -> bool:
 
 
 async def follow(
-    events: list[dict], live: bool | Callable[[], bool] = True
+    events: list[dict],
+    live: bool | Callable[[], bool] = True,
+    *,
+    stall_warn_s: float = SSE_STALL_WARN_S,
+    stall_repeat_s: float = SSE_STALL_REPEAT_S,
 ) -> AsyncIterator[dict]:
-    """Phát lần lượt các event; dừng sau `output`/`error` cuối của run. `live`: chờ event mới."""
+    """Phát lần lượt các event; dừng sau `output`/`error` cuối của run. `live`: chờ event mới.
+
+    Khi `live` đang chạy mà không có event mới quá `stall_warn_s` giây, phát sự kiện tổng hợp
+    `decision` (`action="stall_warning"`) để UI báo cho người dùng (không ghi vào file trace).
+    """
     sent = 0
+    last_activity = time.monotonic()
+    next_warn_at = stall_warn_s
+    sleep_s = min(POLL_S, max(0.01, stall_warn_s / 2)) if 0 < stall_warn_s < POLL_S else POLL_S
     while True:
+        progressed = False
         while sent < len(events):
             event = events[sent]
             sent += 1
+            progressed = True
             yield event
             if _is_terminal(event, events):
                 return
+        if progressed:
+            last_activity = time.monotonic()
+            next_warn_at = stall_warn_s
         still_live = live() if callable(live) else live
         if not still_live and sent >= len(events):
             return
-        await asyncio.sleep(POLL_S)
+        if still_live and stall_warn_s > 0:
+            idle_s = time.monotonic() - last_activity
+            if idle_s >= next_warn_at:
+                run_id = str(events[0].get("run_id", "")) if events else ""
+                idle_int = int(idle_s)
+                yield {
+                    "ts": datetime.now(UTC).isoformat(),
+                    "run_id": run_id,
+                    "event": "decision",
+                    "action": "stall_warning",
+                    "idle_seconds": idle_int,
+                    "message": (
+                        f"Phiên chạy chưa có phản hồi mới sau {idle_int} giây "
+                        "(có thể đang chờ API hoặc giới hạn tốc độ)."
+                    ),
+                }
+                next_warn_at = idle_s + max(stall_repeat_s, sleep_s)
+        await asyncio.sleep(sleep_s)
 
 
 def find_events(

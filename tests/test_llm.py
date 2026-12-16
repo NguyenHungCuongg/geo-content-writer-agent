@@ -6,7 +6,16 @@ from google.genai import errors, types
 from pydantic import BaseModel
 
 from agent import llm as llm_module
-from agent.llm import ConfigError, GeminiLLM, LLMError, LLMResponse, Message, ToolCall
+from agent.llm import (
+    ConfigError,
+    GeminiLLM,
+    LLMError,
+    LLMResponse,
+    Message,
+    QuotaExhaustedError,
+    ToolCall,
+    observe_retries,
+)
 from agent.tools import Tool
 
 ENV = {"GEMINI_API_KEY": "fake-key", "GEMINI_MODEL": "fake-model"}
@@ -152,6 +161,104 @@ def test_retries_per_minute_free_tier_429_normally():
     assert make_llm(client, sleeps).generate([Message.user("chào")]).text == "ok"
     assert len(client.calls) == 2
     assert sleeps == [42.0]
+
+
+def test_fails_fast_on_quota_failure_details_without_retry_info():
+    quota_failure = {
+        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+        "violations": [
+            {
+                "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+                "quotaValue": "20",
+            }
+        ],
+    }
+    client = FakeClient(api_error(429, [quota_failure]))
+    sleeps = []
+    with pytest.raises(QuotaExhaustedError) as exc:
+        make_llm(client, sleeps).generate([Message.user("chào")])
+    assert exc.value.reason == "quota_exhausted"
+    assert len(client.calls) == 1
+    assert sleeps == []
+
+
+def test_fails_fast_on_zero_quota_limit_violation():
+    quota_failure = {
+        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+        "violations": [{"quotaId": "GenerateContentInputTokens", "quotaValue": "0"}],
+    }
+    client = FakeClient(api_error(429, [quota_failure]))
+    sleeps = []
+    with pytest.raises(QuotaExhaustedError):
+        make_llm(client, sleeps).generate([Message.user("chào")])
+    assert len(client.calls) == 1
+    assert sleeps == []
+
+
+def test_handles_unwrapped_and_nullable_api_error_details():
+    unwrapped = errors.APIError(
+        429,
+        {
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    "violations": [{"quotaId": "requests_per_day", "quotaValue": "50"}],
+                }
+            ]
+        },
+    )
+    nullable = errors.APIError(429, {"error": None, "details": None})
+    sleeps: list[float] = []
+    with pytest.raises(QuotaExhaustedError):
+        make_llm(FakeClient(unwrapped), sleeps).generate([Message.user("chào")])
+    assert sleeps == []
+
+    # Nullable payload must not crash with AttributeError; retries cleanly then succeeds
+    res = make_llm(
+        FakeClient(nullable, gemini_response(types.Part(text="ok"))), sleeps
+    ).generate([Message.user("chào")])
+    assert res.text == "ok"
+
+
+def test_exhausted_429_retries_raise_quota_exhausted_error():
+    client = FakeClient(*[api_error(429)] * 4)
+    sleeps = []
+    with pytest.raises(QuotaExhaustedError, match="3 lần thử lại") as exc:
+        make_llm(client, sleeps).generate([Message.user("chào")])
+    assert exc.value.reason == "quota_exhausted"
+
+
+def test_stops_when_total_retry_wait_budget_exceeded():
+    retry_info = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "90s"}
+    client = FakeClient(*[api_error(429, [retry_info])] * 4)
+    sleeps = []
+    llm = GeminiLLM(
+        env=ENV,
+        client=client,
+        max_retries=3,
+        max_total_retry_wait_s=120.0,
+        sleep=sleeps.append,
+    )
+    with pytest.raises(QuotaExhaustedError, match="ngân sách chờ"):
+        llm.generate([Message.user("chào")])
+    assert sleeps == [90.0]
+    assert len(client.calls) == 2
+
+
+def test_emits_retry_event_via_observer_before_sleeping():
+    retry_info = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "12s"}
+    client = FakeClient(api_error(429, [retry_info]), gemini_response(types.Part(text="ok")))
+    seen = []
+    sleeps = []
+    with observe_retries(seen.append):
+        assert make_llm(client, sleeps).generate([Message.user("chào")]).text == "ok"
+    assert sleeps == [12.0]
+    assert len(seen) == 1
+    assert seen[0]["source"] == "llm"
+    assert seen[0]["code"] == 429
+    assert seen[0]["attempt"] == 1
+    assert seen[0]["max_retries"] == 3
+    assert seen[0]["wait_s"] == 12.0
 
 
 def test_retries_network_error_then_succeeds():

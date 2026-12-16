@@ -18,7 +18,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ValidationInfo, model_validator
 
 from agent.kb import KB, Citation, MemoryKB, check_citation
-from agent.llm import LLM, GeminiLLM
+from agent.llm import LLM, GeminiLLM, LLMError
 from agent.loop import AgentStopped, run_agent
 from agent.schemas import Prompt
 from agent.tools.kb import kb_ingest_tool, kb_search_tool
@@ -186,11 +186,13 @@ def run_uc02(
         report = agent_result.output  # type: ignore
         t.log("output", report=report.model_dump())
         return report
-    except AgentStopped as e:
-        t.log("error", reason=e.reason, message=str(e))
+    except (AgentStopped, LLMError) as e:
+        if not t.events or t.events[-1]["event"] != "error":
+            t.log("error", reason=e.reason, message=str(e))
         raise
     except Exception as e:
-        t.log("error", reason="internal_error", message=str(e))
+        if not t.events or t.events[-1]["event"] != "error":
+            t.log("error", reason="internal_error", message=str(e))
         raise
 
 

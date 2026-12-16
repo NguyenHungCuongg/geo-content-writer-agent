@@ -88,6 +88,43 @@ def test_unexpected_exception_ends_stream_with_error(use_llm):
     assert "RuntimeError: boom" in got[-1]["message"]
 
 
+def test_uc02_and_uc09_preserve_quota_exhausted_error_reason(use_llm):
+    from agent.llm import QuotaExhaustedError
+
+    class QuotaLLM:
+        model = "fake-quota"
+
+        def generate(self, *args, **kwargs):
+            raise QuotaExhaustedError("Gemini hết quota ngày")
+
+    use_llm(QuotaLLM())
+
+    r02 = client.post(
+        "/runs/uc02",
+        json={"topic": "chống nóng mái tôn", "questions": ["Giảm bao nhiêu độ?"]},
+    )
+    assert r02.status_code == 200
+    rid02 = r02.json()["run_id"]
+    ev02 = events(rid02)
+    assert ev02[-1]["event"] == "error"
+    assert ev02[-1]["reason"] == "quota_exhausted"
+    trace02 = client.get(f"/runs/{rid02}/trace").json()["events"]
+    assert trace02[-1]["event"] == "error"
+    assert trace02[-1]["reason"] == "quota_exhausted"
+    assert len([e for e in trace02 if e["event"] == "error"]) == 1
+
+    r09 = client.post("/runs/uc09", json={"brief": BRIEF, "topics": [TOPIC]})
+    assert r09.status_code == 200
+    rid09 = r09.json()["run_id"]
+    ev09 = events(rid09)
+    assert ev09[-1]["event"] == "error"
+    assert ev09[-1]["reason"] == "quota_exhausted"
+    trace09 = client.get(f"/runs/{rid09}/trace").json()["events"]
+    assert trace09[-1]["event"] == "error"
+    assert trace09[-1]["reason"] == "quota_exhausted"
+    assert not any(e.get("reason") == "internal_error" for e in trace09)
+
+
 def test_agent_stop_has_single_error_event(use_llm):
     # sai luật mãi -> repair_failed
     use_llm(FakeLLM(NO_TOOL, reply(PROFILE), NO_TOOL, reply({"prompts": []})))
@@ -123,6 +160,73 @@ def test_follow_yields_events_logged_later():
 
     # follow hỏng thì fail sau 2 giây, không treo cả bộ test
     assert asyncio.run(asyncio.wait_for(consume(), 2)) == ["input", "output"]
+
+
+def test_follow_emits_stall_warning_while_live_and_resets_on_new_event(tmp_path):
+    tracer = Tracer("r-stall", traces_dir=tmp_path)
+    tracer.log("input", brief=BRIEF, topics=[TOPIC])
+    active = True
+
+    async def consume() -> list[dict]:
+        async def produce():
+            nonlocal active
+            await asyncio.sleep(0.12)
+            tracer.log(
+                "llm_call",
+                model="fake",
+                structured=False,
+                tool_calls=[],
+                input_tokens=1,
+                output_tokens=1,
+            )
+            await asyncio.sleep(0.03)
+            tracer.log("output", brand_profile={}, prompt_set={})
+            active = False
+
+        task = asyncio.create_task(produce())
+        got = [
+            e
+            async for e in main.follow(
+                tracer.events,
+                live=lambda: active,
+                stall_warn_s=0.05,
+                stall_repeat_s=0.5,
+            )
+        ]
+        await task
+        return got
+
+    got = asyncio.run(asyncio.wait_for(consume(), 2))
+    stalls = [e for e in got if e.get("event") == "decision" and e.get("action") == "stall_warning"]
+    assert len(stalls) >= 1
+    assert stalls[0]["run_id"] == "r-stall"
+    assert stalls[0]["idle_seconds"] >= 0
+    assert got[-1]["event"] == "output"
+    assert not any(e.get("action") == "stall_warning" for e in tracer.events)
+
+
+def test_follow_never_emits_stall_warning_on_replay():
+    events_list = [
+        {"ts": "2026-12-16T00:00:00Z", "run_id": "r-replay", "event": "input"},
+        {
+            "ts": "2026-12-16T00:00:01Z",
+            "run_id": "r-replay",
+            "event": "decision",
+            "action": "await_approval",
+        },
+    ]
+
+    async def consume():
+        return [
+            e
+            async for e in main.follow(
+                events_list, live=False, stall_warn_s=0.01, stall_repeat_s=0.01
+            )
+        ]
+
+    got = asyncio.run(asyncio.wait_for(consume(), 2))
+    assert [e["event"] for e in got] == ["input", "decision"]
+    assert not any(e.get("action") == "stall_warning" for e in got)
 
 
 def write_trace(directory, run_id: str, lines: list[dict]) -> None:

@@ -516,7 +516,7 @@ def build_graph(
                 name="research",
                 status="error",
                 item_id=item_id,
-                reason="llm_error",
+                reason=e.reason,
                 message=str(e),
             )
             raise
@@ -602,7 +602,7 @@ def build_graph(
                 name="write",
                 status="error",
                 item_id=item_id,
-                reason="llm_error",
+                reason=e.reason,
                 message=str(e),
             )
             raise
@@ -680,7 +680,7 @@ def build_graph(
                 name="fact_check",
                 status="error",
                 item_id=item_id,
-                reason="llm_error",
+                reason=e.reason,
                 message=str(e),
             )
             raise

@@ -5,15 +5,25 @@ uc01 dùng lại tool này để kiểm trùng trên PromptSet cuối (D-11).
 
 import math
 import os
+import time
 from collections.abc import Callable
 from typing import Any
 
+import httpx
 from dotenv import load_dotenv
+from google.genai import errors
 from pydantic import BaseModel, Field
 
-from agent.llm import make_genai_client, require_env
+from agent.llm import (
+    QuotaExhaustedError,
+    emit_retry_event,
+    is_long_quota_exhausted,
+    make_genai_client,
+    require_env,
+    retry_delay,
+)
 from agent.schemas import MAX_SIMILARITY
-from agent.tools import Tool
+from agent.tools import RETRYABLE_CODES, Tool
 
 # Hết trước timeout 15s của tool, để luồng chạy tool tự kết thúc thay vì treo nền.
 EMBED_TIMEOUT_MS = 10_000
@@ -77,10 +87,57 @@ def gemini_embed(texts: list[str]) -> list[list[float]]:
         require_env(os.environ, "GEMINI_API_KEY"),
         timeout_ms=EMBED_TIMEOUT_MS,
     )
-    response = client.models.embed_content(
-        model=require_env(os.environ, "GEMINI_EMBED_MODEL"), contents=texts
-    )
-    return [e.values for e in response.embeddings or []]
+    model = require_env(os.environ, "GEMINI_EMBED_MODEL")
+    max_retries = 2
+    max_embed_wait_s = 4.0
+    for attempt in range(max_retries + 1):
+        try:
+            response = client.models.embed_content(model=model, contents=texts)
+            return [e.values for e in response.embeddings or []]
+        except errors.APIError as e:
+            delay = retry_delay(e)
+            if is_long_quota_exhausted(e, delay):
+                raise QuotaExhaustedError(
+                    f"Gemini embedding hết quota dài hạn (không thử lại): {e.message}",
+                    retry_after_s=delay or None,
+                ) from e
+            if e.code not in RETRYABLE_CODES and e.code != 429:
+                raise
+            if e.code == 429 and delay > max_embed_wait_s:
+                raise QuotaExhaustedError(
+                    f"Gemini embedding bị giới hạn tốc độ (cần chờ {delay:.0f}s): {e.message}",
+                    retry_after_s=delay,
+                ) from e
+            if attempt == max_retries:
+                if e.code == 429:
+                    raise QuotaExhaustedError(
+                        f"Gemini embedding vẫn lỗi 429 sau {max_retries} lần thử lại: {e.message}"
+                    ) from e
+                raise
+            wait_s = min(max(delay, 2.0 * (2**attempt)), max_embed_wait_s)
+            emit_retry_event(
+                source="embedding",
+                code=e.code,
+                attempt=attempt + 1,
+                max_retries=max_retries,
+                wait_s=round(wait_s, 1),
+                message=f"lỗi {e.code}: {e.message}",
+            )
+            time.sleep(wait_s)
+        except httpx.TransportError as e:
+            if attempt == max_retries:
+                raise
+            wait_s = min(2.0 * (2**attempt), max_embed_wait_s)
+            emit_retry_event(
+                source="embedding",
+                code=None,
+                attempt=attempt + 1,
+                max_retries=max_retries,
+                wait_s=round(wait_s, 1),
+                message=f"lỗi mạng: {e!r}",
+            )
+            time.sleep(wait_s)
+    raise RuntimeError("unreachable")
 
 
 default_gemini_embedder = cached(gemini_embed)

@@ -5,9 +5,11 @@ mà không gọi mạng. `GeminiLLM` là bản thật: đọc `.env`, gọi SDK 
 bị giới hạn tốc độ (429). Tên model đọc từ GEMINI_MODEL, không ghi cứng trong code (D-02).
 """
 
+import contextlib
+import contextvars
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -23,6 +25,50 @@ from agent.tools import RETRYABLE_CODES, Tool
 TIMEOUT_MS = 120_000
 # Không ngủ chờ retry dài quá 2 phút (ví dụ lỗi 429 hết quota ngày báo retryDelay > 20 giờ).
 MAX_RETRY_DELAY_S = 120.0
+# Tổng thời gian ngủ chờ retry tối đa cho một lần gọi LLM để tránh treo im lặng nhiều phút.
+MAX_TOTAL_RETRY_WAIT_S = 180.0
+
+_RETRY_OBSERVER: contextvars.ContextVar[Callable[[dict[str, Any]], None] | None] = (
+    contextvars.ContextVar("retry_observer", default=None)
+)
+
+
+@contextlib.contextmanager
+def observe_retries(callback: Callable[[dict[str, Any]], None]) -> Iterator[None]:
+    """Đăng ký callback nhận thông báo trước mỗi giấc ngủ retry trong ngữ cảnh hiện tại."""
+    token = _RETRY_OBSERVER.set(callback)
+    try:
+        yield
+    finally:
+        _RETRY_OBSERVER.reset(token)
+
+
+def emit_retry_event(
+    *,
+    source: str,
+    code: int | None,
+    attempt: int,
+    max_retries: int,
+    wait_s: float,
+    message: str,
+) -> None:
+    """Đẩy thông tin retry ra observer hiện tại (nếu có); lỗi của observer không làm hỏng retry."""
+    observer = _RETRY_OBSERVER.get()
+    if observer is None:
+        return
+    try:
+        observer(
+            {
+                "source": source,
+                "code": code,
+                "attempt": attempt,
+                "max_retries": max_retries,
+                "wait_s": wait_s,
+                "message": message,
+            }
+        )
+    except Exception:
+        pass
 
 
 class ConfigError(Exception):
@@ -31,6 +77,23 @@ class ConfigError(Exception):
 
 class LLMError(Exception):
     """Gọi LLM thất bại sau khi đã retry."""
+
+    reason: str = "llm_error"
+
+    def __init__(self, message: str, *, reason: str | None = None):
+        super().__init__(message)
+        if reason is not None:
+            self.reason = reason
+
+
+class QuotaExhaustedError(LLMError):
+    """API đã hết quota dài hạn hoặc cạn ngân sách retry do 429."""
+
+    reason: str = "quota_exhausted"
+
+    def __init__(self, message: str, *, retry_after_s: float | None = None):
+        super().__init__(message, reason="quota_exhausted")
+        self.retry_after_s = retry_after_s
 
 
 # ------------------------------------------------------------ dữ liệu chung
@@ -158,6 +221,8 @@ class GeminiLLM:
         client: Any = None,
         max_retries: int | None = None,
         backoff_s: float | None = None,
+        max_total_retry_wait_s: float | None = None,
+        on_retry: Callable[[dict[str, Any]], None] | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ):
         """`env` và `client` để test truyền vào; để trống thì đọc `.env` và tạo client thật."""
@@ -180,6 +245,12 @@ class GeminiLLM:
             if backoff_s is not None
             else float(env.get("GEMINI_BACKOFF_S", 2.0))
         )
+        self.max_total_retry_wait_s = (
+            max_total_retry_wait_s
+            if max_total_retry_wait_s is not None
+            else float(env.get("GEMINI_MAX_RETRY_WAIT_S", MAX_TOTAL_RETRY_WAIT_S))
+        )
+        self.on_retry = on_retry
         self.sleep = sleep
 
     def generate(
@@ -205,9 +276,11 @@ class GeminiLLM:
         """Thử lại khi gặp lỗi tạm thời hoặc lỗi mạng, tối đa `max_retries` lần.
 
         Chờ 2s, 4s, 8s...; nếu Gemini báo thời gian chờ (RetryInfo của lỗi 429) thì chờ đúng
-        thời gian đó.
+        thời gian đó, nhưng không vượt tổng ngân sách `max_total_retry_wait_s`.
         """
+        waited_s = 0.0
         for attempt in range(self.max_retries + 1):
+            last_code: int | None = None
             try:
                 return self.client.models.generate_content(
                     model=self.model, contents=contents, config=config
@@ -215,25 +288,58 @@ class GeminiLLM:
             except errors.APIError as e:
                 if e.code not in RETRYABLE_CODES:
                     raise LLMError(f"Gemini lỗi {e.code}: {e.message}") from e
+                last_code = e.code
                 failure, delay = f"lỗi {e.code}: {e.message}", retry_delay(e)
                 if is_long_quota_exhausted(e, delay):
-                    raise LLMError(
-                        f"Gemini hết quota dài hạn (không thử lại): {failure}"
+                    raise QuotaExhaustedError(
+                        f"Gemini hết quota dài hạn (không thử lại): {failure}",
+                        retry_after_s=delay or None,
                     ) from e
                 if e.code == 503 and delay == 0.0:
                     delay = max(5.0, self.backoff_s * 2**attempt)
             except httpx.TransportError as e:
                 failure, delay = f"lỗi mạng: {e!r}", 0.0
+
+            err_cls = QuotaExhaustedError if last_code == 429 else LLMError
             if attempt == self.max_retries:
-                raise LLMError(f"Gemini vẫn {failure} sau {self.max_retries} lần thử lại")
-            self.sleep(max(delay, self.backoff_s * 2**attempt))
+                raise err_cls(f"Gemini vẫn {failure} sau {self.max_retries} lần thử lại")
+
+            wait_s = max(delay, self.backoff_s * 2**attempt)
+            if waited_s + wait_s > self.max_total_retry_wait_s:
+                raise err_cls(
+                    f"Gemini dừng thử lại vì vượt ngân sách chờ "
+                    f"({self.max_total_retry_wait_s:.0f}s): {failure}"
+                )
+
+            retry_payload = {
+                "source": "llm",
+                "code": last_code,
+                "attempt": attempt + 1,
+                "max_retries": self.max_retries,
+                "wait_s": round(wait_s, 1),
+                "message": failure,
+            }
+            if self.on_retry is not None:
+                self.on_retry(retry_payload)
+            emit_retry_event(**retry_payload)
+            waited_s += wait_s
+            self.sleep(wait_s)
+
+
+def _error_details_list(error: errors.APIError) -> list[dict[str, Any]]:
+    """Trích danh sách `details` từ `APIError.details` (cả dạng bọc `error` lẫn trực tiếp)."""
+    body = error.details if isinstance(error.details, dict) else {}
+    err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+    raw_details = err_obj.get("details") if isinstance(err_obj, dict) else None
+    if not isinstance(raw_details, list):
+        return []
+    return [d for d in raw_details if isinstance(d, dict)]
 
 
 def retry_delay(error: errors.APIError) -> float:
     """Số giây Gemini đề nghị chờ (RetryInfo.retryDelay, ví dụ "37s"); không có thì 0."""
-    body = error.details if isinstance(error.details, dict) else {}
-    for detail in body.get("error", {}).get("details", []):
-        if detail.get("@type", "").endswith("RetryInfo"):
+    for detail in _error_details_list(error):
+        if str(detail.get("@type", "")).endswith("RetryInfo"):
             raw = str(detail.get("retryDelay", "0s")).strip().rstrip("s")
             try:
                 return float(raw)
@@ -243,18 +349,36 @@ def retry_delay(error: errors.APIError) -> float:
 
 
 def is_long_quota_exhausted(error: errors.APIError, delay: float) -> bool:
-    """Nhận diện lỗi 429 hết quota theo ngày hoặc đòi chờ lâu quá MAX_RETRY_DELAY_S.
+    """Nhận diện lỗi 429 hết quota theo ngày, limit=0, hoặc đòi chờ lâu quá MAX_RETRY_DELAY_S.
 
     Lưu ý: Google dùng chung tên metric `generate_content_free_tier_requests` cho cả giới hạn
     theo phút (limit: 15, retry ~30-60s) lẫn theo ngày (limit: 500, retry nhiều giờ), nên chỉ
-    coi là hết quota dài hạn khi delay > MAX_RETRY_DELAY_S hoặc thông báo ghi rõ "per day".
+    coi là hết quota dài hạn khi delay > MAX_RETRY_DELAY_S, QuotaFailure báo PerDay/quotaValue=0,
+    hoặc thông báo ghi rõ hết quota dài hạn.
     """
     if error.code != 429:
         return False
     if delay > MAX_RETRY_DELAY_S:
         return True
+
+    for detail in _error_details_list(error):
+        if str(detail.get("@type", "")).endswith("QuotaFailure"):
+            violations = detail.get("violations")
+            if not isinstance(violations, list):
+                continue
+            for violation in violations:
+                if not isinstance(violation, dict):
+                    continue
+                quota_id = str(violation.get("quotaId", "")).lower()
+                quota_val = str(violation.get("quotaValue", "")).strip()
+                if (
+                    any(m in quota_id for m in ("perday", "per_day", "per-day", "daily"))
+                    or quota_val == "0"
+                ):
+                    return True
+
     msg = (error.message or "").lower()
-    return "per day" in msg
+    return any(marker in msg for marker in ("per day", "daily limit", "limit: 0", "billing"))
 
 
 def declare_tools(tools: list[Tool] | None) -> list[types.Tool] | None:
