@@ -125,6 +125,73 @@ def test_follow_yields_events_logged_later():
     assert asyncio.run(asyncio.wait_for(consume(), 2)) == ["input", "output"]
 
 
+def test_follow_emits_stall_warning_while_live_and_resets_on_new_event(tmp_path):
+    tracer = Tracer("r-stall", traces_dir=tmp_path)
+    tracer.log("input", brief=BRIEF, topics=[TOPIC])
+    active = True
+
+    async def consume() -> list[dict]:
+        async def produce():
+            nonlocal active
+            await asyncio.sleep(0.12)
+            tracer.log(
+                "llm_call",
+                model="fake",
+                structured=False,
+                tool_calls=[],
+                input_tokens=1,
+                output_tokens=1,
+            )
+            await asyncio.sleep(0.03)
+            tracer.log("output", brand_profile={}, prompt_set={})
+            active = False
+
+        task = asyncio.create_task(produce())
+        got = [
+            e
+            async for e in main.follow(
+                tracer.events,
+                live=lambda: active,
+                stall_warn_s=0.05,
+                stall_repeat_s=0.5,
+            )
+        ]
+        await task
+        return got
+
+    got = asyncio.run(asyncio.wait_for(consume(), 2))
+    stalls = [e for e in got if e.get("event") == "decision" and e.get("action") == "stall_warning"]
+    assert len(stalls) >= 1
+    assert stalls[0]["run_id"] == "r-stall"
+    assert stalls[0]["idle_seconds"] >= 0
+    assert got[-1]["event"] == "output"
+    assert not any(e.get("action") == "stall_warning" for e in tracer.events)
+
+
+def test_follow_never_emits_stall_warning_on_replay():
+    events_list = [
+        {"ts": "2026-12-16T00:00:00Z", "run_id": "r-replay", "event": "input"},
+        {
+            "ts": "2026-12-16T00:00:01Z",
+            "run_id": "r-replay",
+            "event": "decision",
+            "action": "await_approval",
+        },
+    ]
+
+    async def consume():
+        return [
+            e
+            async for e in main.follow(
+                events_list, live=False, stall_warn_s=0.01, stall_repeat_s=0.01
+            )
+        ]
+
+    got = asyncio.run(asyncio.wait_for(consume(), 2))
+    assert [e["event"] for e in got] == ["input", "decision"]
+    assert not any(e.get("action") == "stall_warning" for e in got)
+
+
 def write_trace(directory, run_id: str, lines: list[dict]) -> None:
     text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
     (directory / f"{run_id}.jsonl").write_text(text, encoding="utf-8")
