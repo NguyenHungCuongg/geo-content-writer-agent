@@ -1,16 +1,21 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
-import { startRunUC02 } from '../api'
-import type { ResearchReport } from '../api'
+import { loadPromptSet, startRunUC02 } from '../api'
+import type { PromptSet, ResearchReport, RunSummary } from '../api'
+import { PromptPicker } from '../components/PromptPicker'
 import { RunProgressRail } from '../components/RunProgressRail'
 import { UcBadge } from '../components/UcBadge'
-import { AlertIcon, PlayIcon, PlusIcon, ShieldIcon, SparklesIcon } from '../Icons'
+import { AlertIcon, CloseIcon, PlayIcon, PlusIcon, ShieldIcon, SparklesIcon } from '../Icons'
 import { getConfigHealthNotice, getNavItem } from '../lib/navigation'
+import { pickInitialPromptIds } from '../lib/prompts'
 import { ResearchReportView } from '../Results'
 import { useWorkspace } from '../state/workspaceContext'
 import { TraceInspector } from '../TraceInspector'
 
 type ResearchSubTab = 'run' | 'sources'
+
+const MAX_PICKED_QUESTIONS = 8
+const DEFAULT_PICK_COUNT = 4
 
 const DEFAULT_QUESTIONS = [
   'Tuân thủ QCVN 09:2017/BXD có thể tiết kiệm bao nhiêu phần trăm năng lượng?',
@@ -22,20 +27,85 @@ function ResearchForm({
   initialQuestions,
   isRunning,
   onSubmit,
-  onImportFromPrompts,
-  canImportPrompts,
+  activePromptSet,
+  completedBrandRuns,
+  onLoadBrandRun,
+  loadingPromptSet,
+  loadError,
 }: {
   initialTopic: string
   initialQuestions: string[]
   isRunning: boolean
   onSubmit: (topic: string, questions: string[]) => Promise<void>
-  onImportFromPrompts: () => void
-  canImportPrompts: boolean
+  activePromptSet: { set: PromptSet; runId: string; topic?: string } | null
+  completedBrandRuns: RunSummary[]
+  onLoadBrandRun: (runId: string) => Promise<PromptSet | null>
+  loadingPromptSet: boolean
+  loadError: string | null
 }) {
   const [topic, setTopic] = useState(initialTopic)
   const [questions, setQuestions] = useState<string[]>(
     initialQuestions.length > 0 ? initialQuestions : DEFAULT_QUESTIONS,
   )
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickedIds, setPickedIds] = useState<string[]>([])
+
+  const canOpenPicker = Boolean(activePromptSet?.set.prompts.length || completedBrandRuns.length > 0)
+
+  function openPickerWith(promptSet: PromptSet | null) {
+    if (promptSet) {
+      setPickedIds(
+        pickInitialPromptIds(
+          promptSet.prompts,
+          questions,
+          DEFAULT_PICK_COUNT,
+          MAX_PICKED_QUESTIONS,
+        ),
+      )
+    }
+    setPickerOpen(true)
+  }
+
+  async function handleTogglePicker() {
+    if (pickerOpen) {
+      setPickerOpen(false)
+      return
+    }
+    if (activePromptSet?.set.prompts.length) {
+      openPickerWith(activePromptSet.set)
+      return
+    }
+    setPickerOpen(true)
+    if (completedBrandRuns.length > 0) {
+      const loaded = await onLoadBrandRun(completedBrandRuns[0].run_id)
+      if (loaded) openPickerWith(loaded)
+    }
+  }
+
+  async function handleSelectBrandRun(runId: string) {
+    if (!runId) return
+    const loaded = await onLoadBrandRun(runId)
+    if (loaded) {
+      setPickedIds(
+        pickInitialPromptIds(
+          loaded.prompts,
+          questions,
+          DEFAULT_PICK_COUNT,
+          MAX_PICKED_QUESTIONS,
+        ),
+      )
+    }
+  }
+
+  function handleApplyPicked() {
+    if (!activePromptSet || pickedIds.length === 0) return
+    const selected = activePromptSet.set.prompts.filter((p) => pickedIds.includes(p.id))
+    if (selected.length === 0) return
+    setQuestions(selected.map((p) => p.text))
+    const nextTopic = activePromptSet.topic || selected[0]?.topic
+    if (nextTopic) setTopic(nextTopic)
+    setPickerOpen(false)
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
@@ -52,14 +122,14 @@ function ResearchForm({
           <label className="field-label" htmlFor="research-topic">
             Chủ đề nghiên cứu
           </label>
-          {canImportPrompts && (
+          {canOpenPicker && (
             <button
               type="button"
               className="btn btn--quiet btn--compact"
-              onClick={onImportFromPrompts}
+              onClick={() => void handleTogglePicker()}
             >
               <SparklesIcon width={14} height={14} />
-              <span>Lấy câu hỏi từ Thương hiệu</span>
+              <span>{pickerOpen ? 'Ẩn danh sách Thương hiệu' : 'Chọn từ câu hỏi Thương hiệu'}</span>
             </button>
           )}
         </div>
@@ -72,19 +142,100 @@ function ResearchForm({
         />
       </div>
 
+      {pickerOpen && (
+        <fieldset className="field-section">
+          <legend>
+            Chọn từ bộ câu hỏi Thương hiệu (
+            <span className="num">
+              {pickedIds.length}/{MAX_PICKED_QUESTIONS}
+            </span>{' '}
+            đã chọn)
+          </legend>
+
+          {completedBrandRuns.length > 0 && (
+            <div className="field-group">
+              <label className="field-label" htmlFor="research-prompt-source">
+                Phiên phân tích thương hiệu (UC-01)
+              </label>
+              <select
+                id="research-prompt-source"
+                value={activePromptSet?.runId ?? ''}
+                disabled={loadingPromptSet}
+                onChange={(e) => void handleSelectBrandRun(e.target.value)}
+              >
+                <option value="">-- Chọn phiên đã hoàn tất --</option>
+                {completedBrandRuns.map((r) => (
+                  <option key={r.run_id} value={r.run_id}>
+                    {new Date(r.created_at).toLocaleString('vi-VN')} ({r.run_id.slice(0, 8)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {loadingPromptSet && <p className="field-hint">Đang tải bộ câu hỏi từ phiên Thương hiệu…</p>}
+          {loadError && (
+            <p className="field-error" role="alert">
+              {loadError}
+            </p>
+          )}
+
+          {activePromptSet && activePromptSet.set.prompts.length > 0 && (
+            <>
+              <PromptPicker
+                prompts={activePromptSet.set.prompts}
+                selectedIds={pickedIds}
+                maxCount={MAX_PICKED_QUESTIONS}
+                idPrefix="research-pick"
+                onChange={setPickedIds}
+              />
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn btn--primary btn--compact"
+                  disabled={pickedIds.length === 0}
+                  onClick={handleApplyPicked}
+                >
+                  Áp dụng {pickedIds.length} câu hỏi đã chọn
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--quiet btn--compact"
+                  onClick={() => setPickerOpen(false)}
+                >
+                  Đóng
+                </button>
+              </div>
+            </>
+          )}
+        </fieldset>
+      )}
+
       <fieldset className="field-section">
-        <legend>Câu hỏi cần tìm nguồn &amp; dẫn chứng</legend>
+        <legend>Câu hỏi cần tìm nguồn &amp; dẫn chứng ({questions.length})</legend>
         {questions.map((q, i) => (
-          <input
-            key={i}
-            aria-label={`Câu hỏi ${i + 1}`}
-            required={i === 0}
-            value={q}
-            onChange={(e) =>
-              setQuestions(questions.map((item, j) => (j === i ? e.target.value : item)))
-            }
-            placeholder={`Câu hỏi ${i + 1}`}
-          />
+          <div key={i} className="field-row">
+            <input
+              aria-label={`Câu hỏi ${i + 1}`}
+              required={i === 0}
+              value={q}
+              onChange={(e) =>
+                setQuestions(questions.map((item, j) => (j === i ? e.target.value : item)))
+              }
+              placeholder={`Câu hỏi ${i + 1}`}
+            />
+            {questions.length > 1 && (
+              <button
+                type="button"
+                className="btn btn--quiet btn--compact"
+                aria-label={`Xoá câu hỏi ${i + 1}`}
+                title="Xoá câu hỏi"
+                onClick={() => setQuestions(questions.filter((_, j) => j !== i))}
+              >
+                <CloseIcon width={14} height={14} />
+              </button>
+            )}
+          </div>
         ))}
         <div>
           <button
@@ -119,23 +270,46 @@ export function ResearchPage() {
     navigate,
     config,
     configError,
+    runs,
     streams,
     startWorkflowRun,
     researchSeed,
     activePromptSet,
-    sendToResearch,
+    setActivePromptSet,
   } = useWorkspace()
 
   const activeTab: ResearchSubTab = subTab === 'sources' ? 'sources' : 'run'
   const [showTrace, setShowTrace] = useState(false)
+  const [loadingPromptSet, setLoadingPromptSet] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   const nav = getNavItem('research')
   const stream = streams.research
   const output = [...stream.events].reverse().find((e) => e.event === 'output')
   const report = output?.report as ResearchReport | undefined
 
+  const completedBrandRuns = useMemo(
+    () => runs.filter((r) => r.uc === 'uc01' && r.status === 'done'),
+    [runs],
+  )
+
   function selectTab(next: ResearchSubTab) {
     navigate('research', { subTab: next })
+  }
+
+  async function handleLoadBrandRun(runId: string): Promise<PromptSet | null> {
+    setLoadError(null)
+    setLoadingPromptSet(true)
+    try {
+      const set = await loadPromptSet(runId)
+      setActivePromptSet({ set, runId, topic: set.prompts[0]?.topic || '' })
+      return set
+    } catch (err) {
+      setLoadError((err as Error).message)
+      return null
+    } finally {
+      setLoadingPromptSet(false)
+    }
   }
 
   async function handleRun(topic: string, questions: string[]) {
@@ -189,14 +363,11 @@ export function ResearchPage() {
                 initialQuestions={researchSeed?.questions ?? DEFAULT_QUESTIONS}
                 isRunning={stream.status === 'running'}
                 onSubmit={handleRun}
-                canImportPrompts={Boolean(activePromptSet?.set.prompts.length)}
-                onImportFromPrompts={() => {
-                  if (!activePromptSet) return
-                  sendToResearch(
-                    activePromptSet.topic || activePromptSet.set.prompts[0]?.topic || 'sơn chống nóng mái tôn',
-                    activePromptSet.set.prompts.slice(0, 4).map((p) => p.text),
-                  )
-                }}
+                activePromptSet={activePromptSet}
+                completedBrandRuns={completedBrandRuns}
+                onLoadBrandRun={handleLoadBrandRun}
+                loadingPromptSet={loadingPromptSet}
+                loadError={loadError}
               />
             </section>
 

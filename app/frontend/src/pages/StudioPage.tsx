@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { loadPromptSet, startRunUC03, startRunUC04 } from '../api'
 import type { Article, ClaimReport, PromptSet } from '../api'
 import { ArticleView } from '../ArticleView'
+import { PromptPicker } from '../components/PromptPicker'
 import { RunProgressRail } from '../components/RunProgressRail'
 import { UcBadge } from '../components/UcBadge'
 import { FactCheckPanel } from '../FactCheckPanel'
@@ -32,10 +33,6 @@ function WritePromptForm({
     promptSet.prompts.slice(0, 5).map((p) => p.id),
   )
 
-  function togglePrompt(id: string) {
-    setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-  }
-
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     await onSubmit(topic.trim(), picked)
@@ -60,33 +57,13 @@ function WritePromptForm({
         <legend>
           Câu hỏi mục tiêu (<span className="num">{picked.length}/{MAX_PROMPTS}</span> đã chọn)
         </legend>
-        <div className="scroll table-scroll-cap">
-          <table>
-            <tbody>
-              {promptSet.prompts.map((p) => (
-                <tr key={p.id}>
-                  <td style={{ width: '32px' }}>
-                    <input
-                      type="checkbox"
-                      id={`studio-pick-${p.id}`}
-                      checked={picked.includes(p.id)}
-                      disabled={!picked.includes(p.id) && picked.length >= MAX_PROMPTS}
-                      onChange={() => togglePrompt(p.id)}
-                    />
-                  </td>
-                  <td>
-                    <label htmlFor={`studio-pick-${p.id}`} style={{ cursor: 'pointer' }}>
-                      {p.text}
-                    </label>
-                  </td>
-                  <td>
-                    <span className="badge">{p.intent}</span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <PromptPicker
+          prompts={promptSet.prompts}
+          selectedIds={picked}
+          maxCount={MAX_PROMPTS}
+          idPrefix="studio-pick"
+          onChange={setPicked}
+        />
       </fieldset>
 
       <div className="form-actions">
