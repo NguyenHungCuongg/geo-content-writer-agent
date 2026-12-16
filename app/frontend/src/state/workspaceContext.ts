@@ -9,6 +9,7 @@ export type WorkflowStreamState = {
   status: RunStatus
   events: TraceEvent[]
   notice: string | null
+  stallNotice: string | null
 }
 
 export type ActivePromptSet = {
@@ -73,6 +74,7 @@ export const INITIAL_STREAM: WorkflowStreamState = {
   status: 'idle',
   events: [],
   notice: null,
+  stallNotice: null,
 }
 
 export const INITIAL_STREAMS: Record<WorkflowKey, WorkflowStreamState> = {

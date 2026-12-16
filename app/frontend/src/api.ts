@@ -52,37 +52,70 @@ export async function startRun(brief: string, topics: string[]): Promise<string>
   return run_id
 }
 
+export type WatchRunOptions = {
+  stallTimeoutMs?: number
+  onStall?: (idleMs: number) => void
+}
+
 /** Theo dõi một run. Đóng kết nối khi có event kết thúc hoặc khi server đóng stream (ví dụ tạm dừng chờ duyệt). */
 export function watchRun(
   runId: string,
   onEvent: (e: TraceEvent) => void,
   onLost: () => void,
+  options?: WatchRunOptions,
 ): () => void {
   const source = new EventSource(`/runs/${runId}/events`)
   let closedNaturally = false
   let isUC09 = false
+  const stallTimeoutMs = options?.stallTimeoutMs ?? 90_000
+  let stallTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearStallTimer = () => {
+    if (stallTimer !== null) {
+      clearTimeout(stallTimer)
+      stallTimer = null
+    }
+  }
+
+  const resetStallTimer = () => {
+    clearStallTimer()
+    if (!options?.onStall || stallTimeoutMs <= 0) return
+    stallTimer = setTimeout(() => {
+      if (!closedNaturally) {
+        options.onStall?.(stallTimeoutMs)
+      }
+    }, stallTimeoutMs)
+  }
+
+  resetStallTimer()
+
   source.onmessage = (message) => {
+    resetStallTimer()
     const event = JSON.parse(message.data) as TraceEvent
     if (event.event === 'node' || event.uc === 'uc09') {
       isUC09 = true
     }
     if (event.event === 'decision' && event.action === 'await_approval') {
       closedNaturally = true
+      clearStallTimer()
     }
     onEvent(event)
     const isTerminalOutput =
       event.event === 'output' && (!isUC09 || event.uc === 'uc09' || 'calendar' in event)
     if (event.event === 'error' || isTerminalOutput) {
       closedNaturally = true
+      clearStallTimer()
       source.close()
     }
   }
   source.onerror = () => {
+    clearStallTimer()
     source.close()
     if (!closedNaturally) onLost()
   }
   return () => {
     closedNaturally = true
+    clearStallTimer()
     source.close()
   }
 }

@@ -31,6 +31,12 @@ export type ProgressStage = {
   status: StageStatus
 }
 
+export type RuntimeWarning = {
+  kind: 'retry' | 'stall'
+  title: string
+  message: string
+}
+
 export function describeEventMeta(e: TraceEvent): EventMeta {
   const d = e as Record<string, unknown>
   switch (e.event) {
@@ -216,6 +222,26 @@ export function describeEventMeta(e: TraceEvent): EventMeta {
             tone: 'error',
             icon: 'ban',
           }
+        case 'llm_retry': {
+          const code = d.code !== undefined && d.code !== null ? `lỗi ${String(d.code)}` : 'lỗi kết nối'
+          const attempt = String(d.attempt ?? '?')
+          const maxRetries = String(d.max_retries ?? '?')
+          const waitS = String(d.wait_s ?? '?')
+          const sourceLabel = d.source === 'embedding' ? 'Embedding API' : 'API mô hình AI'
+          return {
+            text: `${sourceLabel} tạm bị giới hạn (${code}), tự thử lại lần ${attempt}/${maxRetries} sau ${waitS}s…`,
+            tone: 'warning',
+            icon: 'refresh',
+          }
+        }
+        case 'stall_warning': {
+          const fallback = `Phiên chạy chưa có phản hồi mới sau ${String(d.idle_seconds ?? '?')} giây…`
+          return {
+            text: typeof d.message === 'string' && d.message.trim() ? d.message : fallback,
+            tone: 'warning',
+            icon: 'alert',
+          }
+        }
         default:
           return { text: `Quyết định hệ thống: ${String(d.action ?? '')}`, tone: 'neutral', icon: 'check' }
       }
@@ -273,6 +299,30 @@ export function describeEventMeta(e: TraceEvent): EventMeta {
     default:
       return { text: e.event, tone: 'neutral', icon: 'play' }
   }
+}
+
+export function getActiveRuntimeWarning(
+  events: TraceEvent[],
+  runStatus: string,
+): RuntimeWarning | null {
+  if (runStatus !== 'running' || events.length === 0) return null
+  const last = events[events.length - 1]
+  if (last.event !== 'decision') return null
+  if (last.action === 'llm_retry') {
+    return {
+      kind: 'retry',
+      title: 'Đang chờ giới hạn tốc độ API (tự thử lại)',
+      message: describeEventMeta(last).text,
+    }
+  }
+  if (last.action === 'stall_warning') {
+    return {
+      kind: 'stall',
+      title: 'Phiên chạy đang phản hồi chậm',
+      message: describeEventMeta(last).text,
+    }
+  }
+  return null
 }
 
 export function deriveProgressStages(

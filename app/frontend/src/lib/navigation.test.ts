@@ -10,7 +10,7 @@ import {
   resolveStudioView,
   UC_BUSINESS_META,
 } from './navigation.ts'
-import { deriveProgressStages, describeEventMeta } from './events.ts'
+import { deriveProgressStages, describeEventMeta, getActiveRuntimeWarning } from './events.ts'
 
 test('parseHashRoute falls back to overview on empty or unknown hash', () => {
   assert.deepEqual(parseHashRoute(''), { page: 'overview', subTab: null, runId: null })
@@ -200,4 +200,76 @@ test('getConfigHealthNotice surfaces configError and empty allowlist explicitly'
     getConfigHealthNotice(null, { A: ['moc.gov.vn'], B: [], C: [] }),
     null,
   )
+})
+
+test('describeEventMeta formats llm_retry and stall_warning as warnings', () => {
+  const retryMeta = describeEventMeta({
+    ts: 't0',
+    run_id: 'r1',
+    event: 'decision',
+    action: 'llm_retry',
+    source: 'llm',
+    code: 429,
+    attempt: 1,
+    max_retries: 3,
+    wait_s: 37,
+    message: 'lỗi 429: rate limit',
+  })
+  assert.equal(retryMeta.tone, 'warning')
+  assert.equal(retryMeta.icon, 'refresh')
+  assert.match(retryMeta.text, /429/)
+  assert.match(retryMeta.text, /37/)
+
+  const stallMeta = describeEventMeta({
+    ts: 't1',
+    run_id: 'r1',
+    event: 'decision',
+    action: 'stall_warning',
+    idle_seconds: 45,
+    message: 'Phiên chạy chưa có phản hồi mới sau 45 giây.',
+  })
+  assert.equal(stallMeta.tone, 'warning')
+  assert.equal(stallMeta.icon, 'alert')
+  assert.match(stallMeta.text, /45/)
+})
+
+test('getActiveRuntimeWarning surfaces latest retry/stall while running and clears after progress or terminal status', () => {
+  const retryEvt = {
+    ts: 't1',
+    run_id: 'r1',
+    event: 'decision',
+    action: 'llm_retry',
+    code: 429,
+    attempt: 1,
+    max_retries: 3,
+    wait_s: 30,
+  }
+  const active = getActiveRuntimeWarning([retryEvt], 'running')
+  assert.equal(active?.kind, 'retry')
+  assert.match(active?.message ?? '', /30/)
+
+  const stallEvt = {
+    ts: 't1',
+    run_id: 'r1',
+    event: 'decision',
+    action: 'stall_warning',
+    idle_seconds: 45,
+    message: 'Chưa có phản hồi sau 45 giây.',
+  }
+  const activeStall = getActiveRuntimeWarning([stallEvt], 'running')
+  assert.equal(activeStall?.kind, 'stall')
+  assert.match(activeStall?.message ?? '', /45/)
+
+  const progressEvt = {
+    ts: 't2',
+    run_id: 'r1',
+    event: 'llm_call',
+    model: 'gemini',
+    input_tokens: 10,
+    output_tokens: 5,
+  }
+  assert.equal(getActiveRuntimeWarning([retryEvt, progressEvt], 'running'), null)
+  assert.equal(getActiveRuntimeWarning([retryEvt], 'done'), null)
+  assert.equal(getActiveRuntimeWarning([retryEvt], 'failed'), null)
+  assert.equal(getActiveRuntimeWarning([stallEvt], 'awaiting_approval'), null)
 })

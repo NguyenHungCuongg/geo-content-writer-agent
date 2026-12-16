@@ -13,7 +13,7 @@ import {
   TraceIcon,
   UserIcon,
 } from '../Icons'
-import { deriveProgressStages, describeEventMeta } from '../lib/events'
+import { deriveProgressStages, describeEventMeta, getActiveRuntimeWarning } from '../lib/events'
 import type { EventIconKind } from '../lib/events'
 import type { WorkflowKey } from '../lib/navigation'
 import { useWorkspace } from '../state/workspaceContext'
@@ -21,6 +21,7 @@ import { useWorkspace } from '../state/workspaceContext'
 const ERROR_TITLES: Record<string, string> = {
   InputError: 'Đầu vào chưa hợp lệ',
   ConfigError: 'Hệ thống thiếu cấu hình',
+  quota_exhausted: 'API đã hết hạn mức (Quota)',
   llm_error: 'Không kết nối được mô hình AI',
   max_iterations: 'Tác nhân dừng giữa chừng',
   loop_detected: 'Tác nhân dừng do phát hiện lặp',
@@ -69,8 +70,9 @@ export function RunProgressRail({
 }) {
   const { streams } = useWorkspace()
   const stream = streams[workflow]
-  const { events, runId, status, notice } = stream
+  const { events, runId, status, notice, stallNotice } = stream
   const errorEvent = [...events].reverse().find((e) => e.event === 'error')
+  const runtimeWarning = getActiveRuntimeWarning(events, status)
   const stages = deriveProgressStages(workflow, events, status)
 
   return (
@@ -91,6 +93,16 @@ export function RunProgressRail({
               Mã phiên để tra cứu trace: <code className="num">{runId}</code>
             </p>
           )}
+        </div>
+      )}
+
+      {!errorEvent && !notice && status === 'running' && (runtimeWarning || stallNotice) && (
+        <div className="alert alert--warning" role="status" aria-live="polite">
+          <div className="alert__head">
+            {runtimeWarning?.kind === 'retry' ? <RefreshIcon /> : <AlertIcon />}
+            <h3>{runtimeWarning?.title ?? 'Phiên chạy đang phản hồi chậm'}</h3>
+          </div>
+          <p>{runtimeWarning?.message ?? stallNotice}</p>
         </div>
       )}
 

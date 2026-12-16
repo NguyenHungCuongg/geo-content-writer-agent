@@ -114,6 +114,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         status: 'running',
         events: opts?.reset ? [] : prev.events,
         notice: null,
+        stallNotice: null,
       }))
 
       let seenNode = workflow === 'editorial'
@@ -139,6 +140,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               ...prev,
               status: terminalOrPauseStatus ?? prev.status,
               events: [...prev.events, event],
+              stallNotice: null,
             }
           })
 
@@ -162,9 +164,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         () => {
           updateStream(workflow, (prev) =>
             prev.runId === runId
-              ? { ...prev, status: 'failed', notice: `Mất kết nối tới phiên ${runId.slice(0, 8)}.` }
+              ? {
+                  ...prev,
+                  status: 'failed',
+                  notice: `Mất kết nối tới phiên ${runId.slice(0, 8)}.`,
+                  stallNotice: null,
+                }
               : prev,
           )
+        },
+        {
+          stallTimeoutMs: 90_000,
+          onStall: (idleMs) => {
+            const idleSec = Math.round(idleMs / 1000)
+            updateStream(workflow, (prev) =>
+              prev.runId === runId && prev.status === 'running'
+                ? {
+                    ...prev,
+                    stallNotice: `Chưa nhận tín hiệu từ máy chủ trong ${idleSec} giây. Phiên có thể đang bị nghẽn hoặc chờ API.`,
+                  }
+                : prev,
+            )
+          },
         },
       )
     },
@@ -181,6 +202,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         status: 'running',
         events: [],
         notice: null,
+        stallNotice: null,
       }))
       try {
         const id = await starter()
