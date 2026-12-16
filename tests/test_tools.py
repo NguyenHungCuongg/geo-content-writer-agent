@@ -7,6 +7,7 @@ import yaml
 from pydantic import BaseModel
 from test_llm import api_error
 
+from agent.llm import QuotaExhaustedError
 from agent.tools import Tool, ToolResult
 from agent.tools.brand_kit import load_brand_kit
 from agent.tools.dedupe import MAX_PROMPTS, cached, create_dedupe_tool
@@ -97,6 +98,21 @@ def test_tool_does_not_retry_permanent_error(error):
     assert result.ok is False
     assert type(error).__name__ in result.error
     assert attempts == [1]  # thử lại vẫn sai nên không thử
+
+
+def test_tool_does_not_swallow_or_retry_quota_exhausted():
+    tool, attempts = counting_tool([QuotaExhaustedError("hết quota ngày")])
+    with pytest.raises(QuotaExhaustedError, match="hết quota ngày"):
+        tool.run({"value": 10})
+    assert attempts == [1]
+
+
+def test_tool_does_not_retry_daily_quota_429_api_error():
+    retry_info = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "80000s"}
+    tool, attempts = counting_tool([api_error(429, [retry_info])])
+    result = tool.run({"value": 10})
+    assert result.ok is False
+    assert attempts == [1]
 
 
 def test_load_brand_kit_rejects_outside_path():

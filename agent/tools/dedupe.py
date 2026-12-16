@@ -9,9 +9,16 @@ from collections.abc import Callable
 from typing import Any
 
 from dotenv import load_dotenv
+from google.genai import errors
 from pydantic import BaseModel, Field
 
-from agent.llm import make_genai_client, require_env
+from agent.llm import (
+    QuotaExhaustedError,
+    is_long_quota_exhausted,
+    make_genai_client,
+    require_env,
+    retry_delay,
+)
 from agent.schemas import MAX_SIMILARITY
 from agent.tools import Tool
 
@@ -77,9 +84,18 @@ def gemini_embed(texts: list[str]) -> list[list[float]]:
         require_env(os.environ, "GEMINI_API_KEY"),
         timeout_ms=EMBED_TIMEOUT_MS,
     )
-    response = client.models.embed_content(
-        model=require_env(os.environ, "GEMINI_EMBED_MODEL"), contents=texts
-    )
+    try:
+        response = client.models.embed_content(
+            model=require_env(os.environ, "GEMINI_EMBED_MODEL"), contents=texts
+        )
+    except errors.APIError as e:
+        delay = retry_delay(e)
+        if is_long_quota_exhausted(e, delay):
+            raise QuotaExhaustedError(
+                f"Gemini embedding hết quota dài hạn (không thử lại): {e.message}",
+                retry_after_s=delay or None,
+            ) from e
+        raise
     return [e.values for e in response.embeddings or []]
 
 

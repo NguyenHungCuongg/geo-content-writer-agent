@@ -3,7 +3,7 @@
 import pytest
 from pydantic import BaseModel, Field
 
-from agent.llm import FakeLLM, LLMResponse, ToolCall
+from agent.llm import FakeLLM, LLMResponse, QuotaExhaustedError, ToolCall, emit_retry_event
 from agent.loop import AgentStopped, run_agent
 from agent.tools import Tool
 from agent.trace import Tracer
@@ -117,3 +117,65 @@ def test_skips_action_phase_when_no_tools():
 
     assert result.iterations == 0
     assert len(llm.calls) == 1
+
+
+def test_tool_quota_exhausted_stops_agent_loop_immediately():
+    def quota_fn(args: EchoArgs) -> dict:
+        raise QuotaExhaustedError("Gemini embedding hết quota")
+
+    quota_tool = Tool("quota_tool", "Ném QuotaExhaustedError", EchoArgs, quota_fn)
+    llm = FakeLLM(tool_call(name="quota_tool", n=1), text('{"value": 1}'))
+    tracer = Tracer("test-quota-tool")
+
+    with pytest.raises(QuotaExhaustedError):
+        run(llm, tracer, tools=[quota_tool])
+
+    assert len(llm.calls) == 1
+    assert any(
+        e["event"] == "tool_call" and e["name"] == "quota_tool" and e["ok"] is False
+        for e in tracer.events
+    )
+    assert tracer.events[-1]["event"] == "error"
+    assert tracer.events[-1]["reason"] == "quota_exhausted"
+
+
+def test_compact_quota_exhausted_stops_run_immediately():
+    class QuotaOnCompactLLM(FakeLLM):
+        def generate(self, messages, *, system=None, tools=None, schema=None):
+            if schema is not None and schema.__name__ == "Checkpoint":
+                raise QuotaExhaustedError("Hết quota khi compact")
+            resp = super().generate(messages, system=system, tools=tools, schema=schema)
+            resp.input_tokens = 5000
+            return resp
+
+    llm = QuotaOnCompactLLM(tool_call(n=1), text('{"value": 1}'))
+    tracer = Tracer("test-compact-quota")
+    with pytest.raises(QuotaExhaustedError):
+        run(llm, tracer, tools=[ECHO], compact_at_tokens=1000)
+
+    assert tracer.events[-1]["event"] == "error"
+    assert tracer.events[-1]["reason"] == "quota_exhausted"
+
+
+def test_run_agent_logs_retry_decisions_from_llm():
+    class RetryingLLM(FakeLLM):
+        def generate(self, messages, *, system=None, tools=None, schema=None):
+            emit_retry_event(
+                source="llm",
+                code=429,
+                attempt=1,
+                max_retries=3,
+                wait_s=5.0,
+                message="lỗi 429",
+            )
+            return super().generate(messages, system=system, tools=tools, schema=schema)
+
+    tracer = Tracer("test-retry-log")
+    result = run(RetryingLLM(text('{"value": 4}')), tracer)
+    assert result.output == Answer(value=4)
+    retries = [
+        e for e in tracer.events if e["event"] == "decision" and e.get("action") == "llm_retry"
+    ]
+    assert len(retries) == 1
+    assert retries[0]["code"] == 429
+    assert retries[0]["wait_s"] == 5.0

@@ -403,12 +403,19 @@ class PgKB:
         load_dotenv()
         api_key = require_env(os.environ, "GEMINI_API_KEY")
         model = require_env(os.environ, "GEMINI_EMBED_MODEL")
-        from agent.llm import is_long_quota_exhausted, make_genai_client, retry_delay
+        from agent.llm import (
+            QuotaExhaustedError,
+            emit_retry_event,
+            is_long_quota_exhausted,
+            make_genai_client,
+            retry_delay,
+        )
         from agent.tools import RETRYABLE_CODES
 
         client = make_genai_client(api_key, timeout_ms=30_000)
 
-        max_retries = 5
+        max_retries = 2
+        max_embed_wait_s = 4.0
         vectors: list[list[float]] = []
         for start in range(0, len(texts), self.EMBED_BATCH_SIZE):
             batch = texts[start : start + self.EMBED_BATCH_SIZE]
@@ -422,16 +429,50 @@ class PgKB:
                     vectors.extend(e.values for e in resp.embeddings or [])
                     break
                 except errors.APIError as e:
+                    delay = retry_delay(e)
+                    if is_long_quota_exhausted(e, delay):
+                        raise QuotaExhaustedError(
+                            f"Gemini embedding hết quota dài hạn (không thử lại): {e.message}",
+                            retry_after_s=delay or None,
+                        ) from e
                     if e.code not in RETRYABLE_CODES and e.code != 429:
                         raise
-                    delay = retry_delay(e)
-                    if is_long_quota_exhausted(e, delay) or attempt == max_retries:
+                    if e.code == 429 and delay > max_embed_wait_s:
+                        raise QuotaExhaustedError(
+                            f"Gemini embedding bị giới hạn tốc độ (cần chờ {delay:.0f}s): "
+                            f"{e.message}",
+                            retry_after_s=delay,
+                        ) from e
+                    if attempt == max_retries:
+                        if e.code == 429:
+                            raise QuotaExhaustedError(
+                                f"Gemini embedding vẫn lỗi 429 sau {max_retries} lần thử lại: "
+                                f"{e.message}"
+                            ) from e
                         raise
-                    time.sleep(max(delay, 2.0 * (2**attempt)))
-                except httpx.TransportError:
+                    wait_s = min(max(delay, 2.0 * (2**attempt)), max_embed_wait_s)
+                    emit_retry_event(
+                        source="embedding",
+                        code=e.code,
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        wait_s=round(wait_s, 1),
+                        message=f"lỗi {e.code}: {e.message}",
+                    )
+                    time.sleep(wait_s)
+                except httpx.TransportError as e:
                     if attempt == max_retries:
                         raise
-                    time.sleep(2.0 * (2**attempt))
+                    wait_s = min(2.0 * (2**attempt), max_embed_wait_s)
+                    emit_retry_event(
+                        source="embedding",
+                        code=None,
+                        attempt=attempt + 1,
+                        max_retries=max_retries,
+                        wait_s=round(wait_s, 1),
+                        message=f"lỗi mạng: {e!r}",
+                    )
+                    time.sleep(wait_s)
         return vectors
 
     def _get_embeddings(self, texts: list[str]) -> list[list[float]]:

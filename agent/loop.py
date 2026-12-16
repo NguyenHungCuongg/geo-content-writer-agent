@@ -28,7 +28,15 @@ from uuid import uuid4
 import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from agent.llm import LLM, LLMError, LLMResponse, Message, ToolCall
+from agent.llm import (
+    LLM,
+    LLMError,
+    LLMResponse,
+    Message,
+    QuotaExhaustedError,
+    ToolCall,
+    observe_retries,
+)
 from agent.tools import Tool, ToolResult
 from agent.trace import Tracer
 
@@ -130,10 +138,13 @@ def run_agent(
 ) -> AgentResult:
     run = AgentRun(llm, system, task, tracer or Tracer(uuid4().hex))
     try:
-        iterations = run.act(tools, max_iterations, compact_at_tokens)
-        output, repairs = run.finalize(output_model, validation_context, max_repairs)
+        with observe_retries(
+            lambda info: run.tracer.log("decision", action="llm_retry", **info)
+        ):
+            iterations = run.act(tools, max_iterations, compact_at_tokens)
+            output, repairs = run.finalize(output_model, validation_context, max_repairs)
     except LLMError as e:
-        run.tracer.log("error", reason="llm_error", message=str(e))
+        run.tracer.log("error", reason=e.reason, message=str(e))
         raise
     return AgentResult(output=output, iterations=iterations, repairs=repairs)
 
@@ -208,6 +219,8 @@ class AgentRun:
             response = self.llm.generate(messages, system=self.system, schema=Checkpoint)
             self.log_llm_call(response, structured=True, purpose="compact")
             checkpoint = Checkpoint.model_validate_json(response.text or "")
+        except QuotaExhaustedError:
+            raise
         except (LLMError, ValidationError) as e:
             self.tracer.log("error", reason="compaction_failed", message=str(e))
             return False
@@ -233,7 +246,19 @@ class AgentRun:
             error = f"không có tool {call.name}, chỉ có {sorted(tools_by_name)}"
             result = ToolResult(ok=False, error=error)
         else:
-            result = tool.run(call.args)
+            try:
+                result = tool.run(call.args)
+            except QuotaExhaustedError as e:
+                self.tracer.log(
+                    "tool_call",
+                    name=call.name,
+                    args=call.args,
+                    ok=False,
+                    data=None,
+                    error=str(e),
+                    duration_ms=round((time.perf_counter() - started) * 1000),
+                )
+                raise
 
         self.tracer.log(
             "tool_call",
