@@ -260,7 +260,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setResearchSeed({
         id: Date.now(),
         topic,
-        questions: questions.filter((q) => q.trim()).slice(0, 6),
+        questions: questions.filter((q) => q.trim()).slice(0, 8),
       })
       navigate('research', { subTab: 'run' })
     },

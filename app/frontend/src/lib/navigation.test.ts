@@ -11,6 +11,7 @@ import {
   UC_BUSINESS_META,
 } from './navigation.ts'
 import { deriveProgressStages, describeEventMeta, getActiveRuntimeWarning } from './events.ts'
+import { filterPrompts, pickInitialPromptIds, togglePromptSelection } from './prompts.ts'
 
 test('parseHashRoute falls back to overview on empty or unknown hash', () => {
   assert.deepEqual(parseHashRoute(''), { page: 'overview', subTab: null, runId: null })
@@ -272,4 +273,34 @@ test('getActiveRuntimeWarning surfaces latest retry/stall while running and clea
   assert.equal(getActiveRuntimeWarning([retryEvt], 'done'), null)
   assert.equal(getActiveRuntimeWarning([retryEvt], 'failed'), null)
   assert.equal(getActiveRuntimeWarning([stallEvt], 'awaiting_approval'), null)
+})
+
+test('filterPrompts filters by intent and case-insensitive text query', () => {
+  const sample = [
+    { id: 'p1', text: 'Sơn chống nóng mái tôn có giảm 15 độ không?', intent: 'informational' as const, topic: 'mái tôn', persona: 'A', keywords: [], mentions_brand: false },
+    { id: 'p2', text: 'So sánh Skyveil và Nimbara loại nào tốt hơn?', intent: 'commercial' as const, topic: 'so sánh', persona: 'A', keywords: [], mentions_brand: false },
+    { id: 'p3', text: 'Mua sơn chống nóng mái tôn ở đâu?', intent: 'transactional' as const, topic: 'mái tôn', persona: 'A', keywords: [], mentions_brand: false },
+  ]
+  assert.deepEqual(filterPrompts(sample, 'all', '').map((p) => p.id), ['p1', 'p2', 'p3'])
+  assert.deepEqual(filterPrompts(sample, 'commercial', '').map((p) => p.id), ['p2'])
+  assert.deepEqual(filterPrompts(sample, 'all', 'MÁI TÔN').map((p) => p.id), ['p1', 'p3'])
+  assert.deepEqual(filterPrompts(sample, 'transactional', 'mái tôn').map((p) => p.id), ['p3'])
+})
+
+test('togglePromptSelection adds up to maxCount and removes existing ids', () => {
+  assert.deepEqual(togglePromptSelection(['p1', 'p2'], 'p3', 3), ['p1', 'p2', 'p3'])
+  assert.deepEqual(togglePromptSelection(['p1', 'p2', 'p3'], 'p4', 3), ['p1', 'p2', 'p3'])
+  assert.deepEqual(togglePromptSelection(['p1', 'p2', 'p3'], 'p2', 3), ['p1', 'p3'])
+})
+
+test('pickInitialPromptIds preserves matching questions or falls back to defaultCount', () => {
+  const sample = [
+    { id: 'p1', text: 'Câu 1', intent: 'informational' as const, topic: 't', persona: 'A', keywords: [], mentions_brand: false },
+    { id: 'p2', text: 'Câu 2', intent: 'informational' as const, topic: 't', persona: 'A', keywords: [], mentions_brand: false },
+    { id: 'p3', text: 'Câu 3', intent: 'commercial' as const, topic: 't', persona: 'A', keywords: [], mentions_brand: false },
+    { id: 'p4', text: 'Câu 4', intent: 'commercial' as const, topic: 't', persona: 'A', keywords: [], mentions_brand: false },
+    { id: 'p5', text: 'Câu 5', intent: 'transactional' as const, topic: 't', persona: 'A', keywords: [], mentions_brand: false },
+  ]
+  assert.deepEqual(pickInitialPromptIds(sample, ['Câu 2', 'Câu 4'], 4, 8), ['p2', 'p4'])
+  assert.deepEqual(pickInitialPromptIds(sample, ['Câu mặc định khác'], 4, 8), ['p1', 'p2', 'p3', 'p4'])
 })
